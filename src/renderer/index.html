@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Unisono</title>
+  <link rel="icon" type="image/png" href="/favicon.ico">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      content: [
+        './**/*.html',
+        './**/*.{ts,tsx,js,jsx}'
+      ],
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      --background: #111827;
+      --foreground: #f9fafb;
+      --muted: #9ca3af;
+      --border: #30363d;
+      --card: #181c24;
+      --accent: #60a5fa;
+      --accent-hover: #3b82f6;
+    }
+    [data-theme='light'] {
+      --background: #ffffff;
+      --foreground: #1a1a1a;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --card: #ffffff;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
+    body {
+      background-color: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-sans, 'Inter', system-ui, sans-serif);
+    }
+    * {
+      box-sizing: border-box;
+    }
+  </style>
+</head>
+<body class="bg-background text-foreground min-h-screen flex flex-col antialiased">
+  <div id="root"></div>
+  <script type="module" src="./src/main.tsx"></script>
+</body>
+</html>

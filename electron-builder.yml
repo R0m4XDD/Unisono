@@ -1,0 +1,37 @@
+appId: app.unisono.player
+productName: Unisono
+directories:
+  output: dist
+files:
+  - out/**
+  - node_modules/**
+  - package.json
+  - package-lock.json
+  - !node_modules/.bin
+  - !node_modules/.cache
+  - resources/**
+
+win:
+  target:
+    - nsis
+    - zip
+  icon: resources/icon.ico
+
+mac:
+  target:
+    - dmg
+    - zip
+  category: Music
+  icon: resources/icon.icns
+
+linux:
+  target:
+    - AppImage
+    - deb
+    - rpm
+  category: AudioVideo
+  icon: resources/icon.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
