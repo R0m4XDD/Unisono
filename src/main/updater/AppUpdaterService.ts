@@ -84,6 +84,94 @@ function isNewerVersion(remote: string, current: string): boolean {
 	return false;
 }
 
+export function escapeVbsString(value: string): string {
+	return value.replace(/"/g, '""');
+}
+
+export function buildWindowsUpdateVbScript(params: {
+	installerPath: string;
+	targetExePath: string;
+	fallbackExePath: string;
+	installDir: string;
+	exeName: string;
+	logPath: string;
+}): string {
+	const vbsInstaller = escapeVbsString(params.installerPath);
+	const vbsTargetExe = escapeVbsString(params.targetExePath);
+	const vbsFallbackExe = escapeVbsString(params.fallbackExePath);
+	const vbsInstallDir = escapeVbsString(params.installDir);
+	const vbsExeName = escapeVbsString(params.exeName);
+	const vbsLogPath = escapeVbsString(params.logPath);
+
+	const lines = [
+		'Option Explicit',
+		'Dim sh, fso, wmi, procs, ts, installer, targetExe, fallbackExe, installDir, exeName, logPath, i, exitCode',
+		'Set sh = CreateObject("WScript.Shell")',
+		'Set fso = CreateObject("Scripting.FileSystemObject")',
+		`installer = "${vbsInstaller}"`,
+		`targetExe = "${vbsTargetExe}"`,
+		`fallbackExe = "${vbsFallbackExe}"`,
+		`installDir = "${vbsInstallDir}"`,
+		`exeName = "${vbsExeName}"`,
+		`logPath = "${vbsLogPath}"`,
+		'',
+		'Sub WriteLog(msg)',
+		'  On Error Resume Next',
+		'  Set ts = fso.OpenTextFile(logPath, 8, True)',
+		'  ts.WriteLine "[" & Now & "] " & msg',
+		'  ts.Close',
+		'  Err.Clear',
+		'End Sub',
+		'',
+		'On Error Resume Next',
+		'Set ts = fso.OpenTextFile(logPath, 2, True)',
+		'ts.WriteLine "[" & Now & "] Starting Unisono silent update helper"',
+		'ts.Close',
+		'Err.Clear',
+		'',
+		'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+		'For i = 1 To 16',
+		'  Err.Clear',
+		'  Set procs = wmi.ExecQuery("Select ProcessId From Win32_Process Where Name = \'" & exeName & "\'")',
+		'  If Err.Number <> 0 Then',
+		'    WScript.Sleep 1500',
+		'    Exit For',
+		'  End If',
+		'  If procs.Count = 0 Then Exit For',
+		'  WScript.Sleep 500',
+		'Next',
+		'',
+		'Err.Clear',
+		'Set procs = wmi.ExecQuery("Select ProcessId From Win32_Process Where Name = \'" & exeName & "\'")',
+		'If Err.Number = 0 And procs.Count > 0 Then',
+		'  WriteLog "Force closing remaining " & procs.Count & " process(es)"',
+		'  sh.Run "taskkill /F /IM """ & exeName & """", 0, True',
+		'  WScript.Sleep 700',
+		'End If',
+		'',
+		'WriteLog "Running NSIS installer /S /D=" & installDir',
+		'exitCode = sh.Run("""" & installer & """ /S /D=" & installDir, 0, True)',
+		'WriteLog "Installer finished with exit=" & exitCode',
+		'WScript.Sleep 900',
+		'',
+		'If fso.FileExists(targetExe) Then',
+		'  WriteLog "Relaunching " & targetExe',
+		'  sh.Run """" & targetExe & """", 1, False',
+		'ElseIf fso.FileExists(fallbackExe) Then',
+		'  WriteLog "Relaunching fallback " & fallbackExe',
+		'  sh.Run """" & fallbackExe & """", 1, False',
+		'Else',
+		'  WriteLog "Target exe not found after install"',
+		'End If',
+		'',
+		'WScript.Sleep 600',
+		'If fso.FileExists(installer) Then fso.DeleteFile installer, True',
+		'If fso.FileExists(WScript.ScriptFullName) Then fso.DeleteFile WScript.ScriptFullName, True',
+	];
+
+	return lines.join('\r\n') + '\r\n';
+}
+
 class AppUpdaterService {
 	private config: UpdaterConfig = { ...DEFAULT_CONFIG };
 	private latestResult: UpdateCheckResult | null = null;
@@ -405,10 +493,8 @@ class AppUpdaterService {
 
 		try {
 			if (process.platform === 'win32') {
-				// Detached powershell.exe with windowsHide silently exits on Windows without executing -File.
-				// A detached cmd.exe batch helper reliably waits for all Unisono.exe processes to exit,
-				// runs NSIS silently into the exact existing install directory (/S /D=...),
-				// relaunches Unisono.exe, and deletes itself.
+				// Use Windows GUI-subsystem wscript.exe (never spawns a Windows Terminal or cmd console
+				// and avoids tasklist|find pipe deadlocks on Windows 11).
 				const exePath = process.execPath;
 				const installDir = path.dirname(exePath);
 				const exeName = path.basename(exePath) || 'Unisono.exe';
@@ -419,52 +505,27 @@ class AppUpdaterService {
 					'Unisono.exe'
 				);
 				const tempDir = app.getPath('temp');
-				const helperPath = path.join(tempDir, `unisono-relaunch-${Date.now()}.cmd`);
+				const helperPath = path.join(tempDir, `unisono-relaunch-${Date.now()}.vbs`);
 				const logPath = path.join(tempDir, 'unisono-updater-last.log');
-				const safeCmdVal = (p: string): string => p.replace(/%/g, '%%');
 
-				const lines = [
-					'@echo off',
-					'chcp 65001 >nul 2>&1',
-					`echo [%date% %time%] Starting Unisono update helper > "${safeCmdVal(logPath)}"`,
-					`set "INSTALLER=${safeCmdVal(filePath)}"`,
-					`set "TARGET_EXE=${safeCmdVal(exePath)}"`,
-					`set "FALLBACK_EXE=${safeCmdVal(fallbackExe)}"`,
-					`set "INSTALL_DIR=${safeCmdVal(installDir)}"`,
-					`set "EXE_NAME=${safeCmdVal(exeName)}"`,
-					'set /a TRIES=0',
-					':waitloop',
-					'tasklist /FI "IMAGENAME eq %EXE_NAME%" 2>nul | find /I "%EXE_NAME%" >nul',
-					'if errorlevel 1 goto runinstall',
-					'set /a TRIES+=1',
-					'if %TRIES% GEQ 12 (',
-					'  echo [%date% %time%] Force closing remaining %EXE_NAME% processes >> "' +
-						safeCmdVal(logPath) +
-						'"',
-					'  taskkill /F /IM "%EXE_NAME%" >nul 2>&1',
-					'  ping -n 2 127.0.0.1 >nul',
-					'  goto runinstall',
-					')',
-					'ping -n 2 127.0.0.1 >nul',
-					'goto waitloop',
-					':runinstall',
-					`echo [%date% %time%] Running installer /S /D=%INSTALL_DIR% >> "${safeCmdVal(logPath)}"`,
-					'start "" /wait "%INSTALLER%" /S /D=%INSTALL_DIR%',
-					`echo [%date% %time%] Installer exit=%ERRORLEVEL% >> "${safeCmdVal(logPath)}"`,
-					'ping -n 2 127.0.0.1 >nul',
-					'if exist "%TARGET_EXE%" (',
-					`  echo [%date% %time%] Relaunching %TARGET_EXE% >> "${safeCmdVal(logPath)}"`,
-					'  start "" "%TARGET_EXE%"',
-					') else if exist "%FALLBACK_EXE%" (',
-					`  echo [%date% %time%] Relaunching fallback %FALLBACK_EXE% >> "${safeCmdVal(logPath)}"`,
-					'  start "" "%FALLBACK_EXE%"',
-					')',
-					'del /f /q "%INSTALLER%" >nul 2>&1',
-					'del /f /q "%~f0" >nul 2>&1',
-				];
+				const script = buildWindowsUpdateVbScript({
+					installerPath: filePath,
+					targetExePath: exePath,
+					fallbackExePath: fallbackExe,
+					installDir,
+					exeName,
+					logPath,
+				});
+				// Write UTF-16 LE with BOM so wscript.exe handles Cyrillic / Unicode paths safely
+				const utf16Bom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(script, 'utf16le')]);
+				fs.writeFileSync(helperPath, utf16Bom);
 
-				fs.writeFileSync(helperPath, lines.join('\r\n') + '\r\n', 'utf-8');
-				const child = spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/c', helperPath], {
+				const wscriptExe = path.join(
+					process.env['SystemRoot'] || 'C:\\Windows',
+					'System32',
+					'wscript.exe'
+				);
+				const child = spawn(wscriptExe, ['//nologo', '//B', helperPath], {
 					detached: true,
 					windowsHide: true,
 					stdio: 'ignore',
