@@ -1,4 +1,4 @@
-﻿import React, { useRef, useEffect, useState, useCallback } from 'react';
+﻿import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
 	SlidersHorizontal,
@@ -13,8 +13,26 @@ import {
 	RefreshCw,
 	MicOff,
 	Timer,
+	Search,
+	Check,
+	Gauge,
+	Music2,
 } from 'lucide-react';
 import { useEqStore, EQ_PRESETS, EQ_BAND_LABELS } from '../store/eqStore';
+import {
+	AUTO_EQ_PRESETS,
+	AUTO_EQ_CATEGORY_LABELS,
+	getAutoEqPresetById,
+	searchAutoEqPresets,
+	type AutoEqCategory,
+} from '../audio/autoEqPresets';
+import {
+	TEMPO_MIN,
+	TEMPO_MAX,
+	PITCH_MIN_SEMITONES,
+	PITCH_MAX_SEMITONES,
+	computeEffectivePlayback,
+} from '../audio/PitchShifterNode';
 import { usePomodoroStore, POMODORO_PRESETS, type PomodoroPresetId } from '../store/pomodoroStore';
 import {
 	useAudioStudioStore,
@@ -177,6 +195,8 @@ export function EqualizerPanel({
 	initialTab = 'vibe',
 }: EqualizerPanelProps): React.ReactElement {
 	const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+	const [autoEqQuery, setAutoEqQuery] = useState('');
+	const [autoEqCategory, setAutoEqCategory] = useState<AutoEqCategory | 'all'>('all');
 	const [outputDevices, setOutputDevices] = useState<Array<{ deviceId: string; label: string }>>(
 		[]
 	);
@@ -185,6 +205,7 @@ export function EqualizerPanel({
 	const {
 		enabled,
 		presetId,
+		autoEqId,
 		gains,
 		preamp,
 		limiterEnabled,
@@ -193,6 +214,8 @@ export function EqualizerPanel({
 		setPreamp,
 		setLimiterEnabled,
 		applyPreset,
+		applyAutoEq,
+		clearAutoEq,
 		reset,
 	} = useEqStore();
 
@@ -203,6 +226,10 @@ export function EqualizerPanel({
 		monoMode,
 		karaokeMode,
 		autoNormalize,
+		tempo,
+		tempoOverride,
+		pitchSemitones,
+		preservePitch,
 		smartCueEnabled,
 		balance,
 		outputDeviceId,
@@ -216,6 +243,10 @@ export function EqualizerPanel({
 		setMonoMode,
 		setKaraokeMode,
 		setAutoNormalize,
+		setTempo,
+		setPitchSemitones,
+		setPreservePitch,
+		resetPitchTempo,
 		setSmartCueEnabled,
 		setBalance,
 		setOutputDeviceId,
@@ -272,16 +303,36 @@ export function EqualizerPanel({
 		}
 	}, [activeTab, refreshOutputDevices]);
 
+	const activeAutoEq = useMemo(() => getAutoEqPresetById(autoEqId), [autoEqId]);
+	const filteredAutoEq = useMemo(
+		() => searchAutoEqPresets(autoEqQuery, autoEqCategory),
+		[autoEqQuery, autoEqCategory]
+	);
+	const effectivePlayback = useMemo(
+		() =>
+			computeEffectivePlayback({
+				vibePreset,
+				tempo,
+				tempoOverride,
+				pitchSemitones,
+				preservePitch,
+			}),
+		[vibePreset, tempo, tempoOverride, pitchSemitones, preservePitch]
+	);
+
 	const curveD = buildCurvePath(gains, 400, 64);
 	const areaD = `${curveD} L 400 64 L 0 64 Z`;
 	const hasAmbient = ambient.rain > 0 || ambient.vinyl > 0 || ambient.storm > 0 || ambient.city > 0;
+	const hasManualPitchTempo =
+		tempo !== 1 || tempoOverride || pitchSemitones !== 0 || !preservePitch;
 	const hasVibeOrDsp =
 		vibePreset !== 'off' ||
 		spacePreset !== 'off' ||
 		nightMode ||
 		monoMode ||
 		karaokeMode ||
-		balance !== 0;
+		balance !== 0 ||
+		hasManualPitchTempo;
 
 	const tabs: Array<{
 		id: StudioTab;
@@ -403,6 +454,172 @@ export function EqualizerPanel({
 									</button>
 								);
 							})}
+						</div>
+					</div>
+
+					{/* Manual Tempo & Pitch */}
+					<div className="space-y-2.5 pt-2 border-t border-border/45">
+						<div className="flex items-center justify-between gap-2">
+							<span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+								<Gauge size={13} className="text-accent" />
+								<span>Темп и тональность (Pitch & Tempo)</span>
+							</span>
+							<div className="flex items-center gap-2">
+								{effectivePlayback.speedSource === 'vibe' && (
+									<span className="text-[10px] px-2 py-0.5 rounded-full bg-accent/15 text-accent border border-accent/35 font-mono">
+										Вайб: {effectivePlayback.playbackRate.toFixed(2)}x
+									</span>
+								)}
+								{hasManualPitchTempo && (
+									<button
+										type="button"
+										onClick={resetPitchTempo}
+										className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+									>
+										<RotateCcw size={11} />
+										<span>Сброс</span>
+									</button>
+								)}
+							</div>
+						</div>
+
+						<div className="rounded-xl border border-border/60 bg-background/55 p-3 space-y-3">
+							{/* Tempo slider */}
+							<div className="space-y-1.5">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-semibold text-foreground">Темп (скорость)</span>
+									<span
+										className={cn(
+											'text-xs font-mono tabular-nums font-semibold',
+											effectivePlayback.playbackRate !== 1 ? 'text-accent' : 'text-muted-foreground'
+										)}
+									>
+										{effectivePlayback.playbackRate.toFixed(2)}x
+									</span>
+								</div>
+								<div className="flex items-center gap-2.5">
+									<span className="text-[10px] font-mono text-muted-foreground w-8">
+										{TEMPO_MIN.toFixed(1)}x
+									</span>
+									<input
+										type="range"
+										min={TEMPO_MIN}
+										max={TEMPO_MAX}
+										step={0.01}
+										value={effectivePlayback.playbackRate}
+										onChange={e => setTempo(parseFloat(e.target.value))}
+										onDoubleClick={() => setTempo(1)}
+										aria-label="Темп воспроизведения"
+										title="Двойной клик — 1.00x"
+										className="flex-1 accent-accent cursor-pointer h-1.5"
+									/>
+									<span className="text-[10px] font-mono text-muted-foreground w-8 text-right">
+										{TEMPO_MAX.toFixed(1)}x
+									</span>
+								</div>
+								<div className="flex items-center gap-1 flex-wrap">
+									{[0.75, 0.85, 1, 1.15, 1.25].map(val => (
+										<button
+											key={val}
+											type="button"
+											onClick={() => setTempo(val)}
+											className={cn(
+												'px-2 py-0.5 rounded-md text-[10px] font-mono border transition-colors',
+												Math.abs(effectivePlayback.playbackRate - val) < 0.005
+													? 'bg-accent/20 text-accent border-accent/50 font-semibold'
+													: 'bg-background/60 text-muted-foreground border-border/50 hover:text-foreground'
+											)}
+										>
+											{val === 1 ? '1.0x' : `${val}x`}
+										</button>
+									))}
+								</div>
+							</div>
+
+							{/* Pitch slider */}
+							<div className="space-y-1.5 pt-2.5 border-t border-border/40">
+								<div className="flex items-center justify-between gap-2">
+									<span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+										<Music2 size={12} className="text-accent" />
+										<span>Тональность (Pitch)</span>
+									</span>
+									<span
+										className={cn(
+											'text-xs font-mono tabular-nums font-semibold',
+											pitchSemitones !== 0 ? 'text-accent' : 'text-muted-foreground'
+										)}
+									>
+										{pitchSemitones > 0
+											? `+${pitchSemitones} пт`
+											: pitchSemitones < 0
+												? `${pitchSemitones} пт`
+												: '0 пт'}
+									</span>
+								</div>
+								<div className="flex items-center gap-2.5">
+									<span className="text-[10px] font-mono text-muted-foreground w-8">
+										{PITCH_MIN_SEMITONES}
+									</span>
+									<input
+										type="range"
+										min={PITCH_MIN_SEMITONES}
+										max={PITCH_MAX_SEMITONES}
+										step={0.5}
+										value={pitchSemitones}
+										onChange={e => setPitchSemitones(parseFloat(e.target.value))}
+										onDoubleClick={() => setPitchSemitones(0)}
+										aria-label="Тональность в полутонах"
+										title="Двойной клик — сбросить в 0 полутонов"
+										className="flex-1 accent-accent cursor-pointer h-1.5"
+									/>
+									<span className="text-[10px] font-mono text-muted-foreground w-8 text-right">
+										+{PITCH_MAX_SEMITONES}
+									</span>
+								</div>
+								<div className="flex items-center gap-1 flex-wrap">
+									{[-4, -2, 0, 2, 4].map(st => (
+										<button
+											key={st}
+											type="button"
+											onClick={() => setPitchSemitones(st)}
+											className={cn(
+												'px-2 py-0.5 rounded-md text-[10px] font-mono border transition-colors',
+												pitchSemitones === st
+													? 'bg-accent/20 text-accent border-accent/50 font-semibold'
+													: 'bg-background/60 text-muted-foreground border-border/50 hover:text-foreground'
+											)}
+										>
+											{st > 0 ? `+${st}` : st} пт
+										</button>
+									))}
+								</div>
+							</div>
+
+							{/* PreservesPitch toggle */}
+							<div className="flex items-center justify-between gap-2 pt-2.5 border-t border-border/40">
+								<div>
+									<div className="text-xs font-semibold text-foreground">
+										Сохранять тональность при смене темпа
+									</div>
+									<div className="text-[10px] text-muted-foreground">
+										{preservePitch
+											? 'Темп и высота регулируются независимо друг от друга'
+											: 'Режим ленты / винила: ускорение повышает, замедление понижает тон'}
+									</div>
+								</div>
+								<button
+									type="button"
+									onClick={() => setPreservePitch(!preservePitch)}
+									className={cn(
+										'px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors shrink-0',
+										preservePitch
+											? 'bg-accent text-accent-foreground'
+											: 'bg-muted/70 text-muted-foreground'
+									)}
+								>
+									{preservePitch ? 'Независимо' : 'Винил'}
+								</button>
+							</div>
 						</div>
 					</div>
 
@@ -597,6 +814,14 @@ export function EqualizerPanel({
 									</button>
 								);
 							})}
+							{presetId === 'autoeq' && activeAutoEq && (
+								<span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-accent/20 text-accent border border-accent/55">
+									<Headphones size={11} />
+									<span>
+										{activeAutoEq.brand} {activeAutoEq.model}
+									</span>
+								</span>
+							)}
 							{presetId === 'custom' && (
 								<span className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-accent/15 text-accent border border-accent/40">
 									Свой
@@ -705,6 +930,141 @@ export function EqualizerPanel({
 						<span className="text-[11px] font-mono tabular-nums text-foreground/80 w-12 text-right shrink-0">
 							{preamp > 0 ? `+${preamp}` : preamp} дБ
 						</span>
+					</div>
+
+					{/* AutoEQ — Built-in Headphone Correction Database */}
+					<div className="space-y-2.5 pt-3 border-t border-border/45">
+						<div className="flex items-center justify-between gap-2">
+							<span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+								<Headphones size={13} className="text-accent" />
+								<span>AutoEQ — коррекция наушников</span>
+							</span>
+							<span className="text-[10px] font-mono text-muted-foreground">
+								{filteredAutoEq.length} из {AUTO_EQ_PRESETS.length} моделей
+							</span>
+						</div>
+
+						{activeAutoEq && (
+							<div className="flex items-center justify-between gap-2 rounded-xl border border-accent/55 bg-accent/14 px-3 py-2">
+								<div className="min-w-0">
+									<div className="text-xs font-semibold text-foreground truncate">
+										Активен профиль: {activeAutoEq.brand} {activeAutoEq.model}
+									</div>
+									<div className="text-[10px] text-muted-foreground truncate">
+										{activeAutoEq.target} · {activeAutoEq.note}
+									</div>
+								</div>
+								<button
+									type="button"
+									onClick={clearAutoEq}
+									className="px-2 py-1 rounded-lg text-[11px] font-medium bg-background/70 border border-border/60 text-muted-foreground hover:text-foreground shrink-0"
+								>
+									Сбросить
+								</button>
+							</div>
+						)}
+
+						{/* Search input */}
+						<div className="relative">
+							<Search
+								size={13}
+								className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
+							/>
+							<input
+								type="text"
+								value={autoEqQuery}
+								onChange={e => setAutoEqQuery(e.target.value)}
+								placeholder="Поиск модели: Sony XM5, AirPods, DT 770, Cloud II, IEM..."
+								aria-label="Поиск наушников AutoEQ"
+								className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-background/65 border border-border/60 text-xs text-foreground placeholder:text-muted-foreground/75 focus:outline-none focus:border-accent/70 transition-colors"
+							/>
+							{autoEqQuery && (
+								<button
+									type="button"
+									onClick={() => setAutoEqQuery('')}
+									aria-label="Очистить поиск AutoEQ"
+									className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+								>
+									<X size={13} />
+								</button>
+							)}
+						</div>
+
+						{/* Category pills */}
+						<div className="flex items-center gap-1 flex-wrap">
+							{(Object.keys(AUTO_EQ_CATEGORY_LABELS) as Array<AutoEqCategory | 'all'>).map(cat => (
+								<button
+									key={cat}
+									type="button"
+									onClick={() => setAutoEqCategory(cat)}
+									className={cn(
+										'px-2.5 py-0.5 rounded-lg text-[10px] font-medium border transition-colors',
+										autoEqCategory === cat
+											? 'bg-accent/20 text-accent border-accent/55'
+											: 'bg-background/50 text-muted-foreground border-border/50 hover:text-foreground'
+									)}
+								>
+									{AUTO_EQ_CATEGORY_LABELS[cat]}
+								</button>
+							))}
+						</div>
+
+						{/* Headphone list */}
+						<div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+							{filteredAutoEq.length > 0 ? (
+								filteredAutoEq.map(item => {
+									const isSelected = presetId === 'autoeq' && autoEqId === item.id;
+									return (
+										<button
+											key={item.id}
+											type="button"
+											onClick={() => applyAutoEq(item.id)}
+											className={cn(
+												'w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border text-left transition-all',
+												isSelected
+													? 'border-accent bg-accent/18 shadow-sm'
+													: 'border-border/55 bg-background/50 hover:border-foreground/30 hover:bg-background/75'
+											)}
+										>
+											<div className="min-w-0 flex-1">
+												<div className="flex items-center gap-1.5">
+													<span className="text-xs font-semibold text-foreground truncate">
+														{item.brand} {item.model}
+													</span>
+													<span className="text-[9px] px-1.5 py-0.5 rounded bg-muted/70 text-muted-foreground shrink-0">
+														{AUTO_EQ_CATEGORY_LABELS[item.category]}
+													</span>
+												</div>
+												<div className="text-[10px] text-muted-foreground truncate mt-0.5">
+													{item.note}
+												</div>
+											</div>
+											<span
+												className={cn(
+													'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold shrink-0 transition-colors',
+													isSelected
+														? 'bg-accent text-accent-foreground'
+														: 'bg-muted/60 text-foreground/80'
+												)}
+											>
+												{isSelected ? (
+													<>
+														<Check size={11} />
+														<span>Активно</span>
+													</>
+												) : (
+													<span>Применить</span>
+												)}
+											</span>
+										</button>
+									);
+								})
+							) : (
+								<div className="text-center py-4 text-xs text-muted-foreground rounded-xl border border-border/50 bg-background/40">
+									Модель «{autoEqQuery}» не найдена — попробуй бренд или короткое название
+								</div>
+							)}
+						</div>
 					</div>
 				</div>
 			)}

@@ -199,10 +199,10 @@ export class YouTubeMusicProvider implements MusicProvider {
 		const a = author.toLowerCase();
 
 		const badTitleRe =
-			/(?:^|[\s(\[\-|:/.,!?"'«»#])(смотрит|реакци\w*|реакт|отреагировал|нарезк\w*|только\s+парт|разбор|обзор|интервью|подкаст\w*|стрим\w*|бэкстейдж|backstage|behind\s+the\s+scenes|making\s+of|reaction|reacts?\s+to|review|interview|podcast|highlights?|хайлайт\w*|compilation|подборка|влог|vlog|тизер|трейлер|trailer|teaser|анонс|пранк|prank|челлендж|challenge|shorts|пародия|мемы?|прикол\w*|лучшие\s+моменты|моменты\s+со\s+стрима|клипы\s+твич|streamers?|стример\w*|gameplay|геймплей|walkthrough|прохождение|let'?s\s*play|летсплей|domination|champion|tournament|турнир\w*|bmps|bgmi|pubg|cs2|csgo|cs:go|valorant|dota\s*2?|fortnite|minecraft|apex|warzone|faceit|esports?|киберспорт|scrims?|clutch|fragmovie|фрагмуви|мувик\w*|montage|amv|gmv|unboxing|распаковка|tutorial|туториал|гайд|guide|how\s+to|как\s+сделать|tier\s*list|тир\s*лист|full\s+movie|прямой\s+эфир|live\s+stream|episode|серия)(?:$|[\s)\]\-|:/.,!?"'«»#])/i;
+			/(?:^|[\s(\[\-|:/.,!?"'«»#])(смотрит|реакци\w*|реакт|отреагировал|нарезк\w*|только\s+парт|разбор|обзор|интервью|подкаст\w*|стрим\w*|бэкстейдж|backstage|behind\s+the\s+scenes|making\s+of|reaction|reacts?\s+to|review|interview|podcast|highlights?|хайлайт\w*|compilation|подборка|влог|vlog|тизер|трейлер|trailer|teaser|анонс|пранк|prank|челлендж|challenge|shorts|пародия|мемы?|прикол\w*|лучшие\s+моменты|моменты\s+со\s+стрима|клипы\s+твич|streamers?|стример\w*|gameplay|геймплей|walkthrough|прохождение|let'?s\s*play|летсплей|domination|champion|tournament|турнир\w*|bmps|bgmi|pubg|cs2|csgo|cs:go|cs\s*1\.6|cabr|valorant|dota\s*2?|fortnite|minecraft|apex|warzone|faceit|esports?|киберспорт|scrims?|clutch|fragmovie|фрагмуви|мувик\w*|montage|amv|gmv|unofficial\s*(?:mv|music\s*video)|unboxing|распаковка|tutorial|туториал|гайд|guide|how\s+to|как\s+сделать|tier\s*list|тир\s*лист|full\s+movie|прямой\s+эфир|live\s+stream|episode|серия)(?:$|[\s)\]\-|:/.,!?"'«»#])/i;
 
 		const gamingMatchRe =
-			/\b(vs\.?\s+\d+|against\s+\d+|\d+\+\s*streamers?|1v\d|top\s+\d+\s+plays?)\b/i;
+			/\b(vs\.?\s+\d+|against\s+\d+|\d+\+\s*streamers?|1v\d|top\s+\d+\s+plays?)\b|\|\|\s*[^\n]*(?:♪|♫|♥|1080p|720p|4k)/i;
 
 		const badAuthorRe =
 			/(?:^|[\s\-_./|])(нарезк\w*|clips?|afk|highlights?|реакц\w*|streams?|shorts|vods?|twitch|моменты|gaming|esports?|plays|gameplay|tv)(?:$|[\s\-_./|])/i;

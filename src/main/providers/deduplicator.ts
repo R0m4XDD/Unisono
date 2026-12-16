@@ -143,7 +143,9 @@ const INSTRUMENTAL_PENALTY_RE =
 	/\b(instrumental|minus|karaoke|backing\s*track|type\s*beat|free\s*beat|beat\s*only|acapella|a\s*cappella|8d|slowed|reverb|sped\s*up|nightcore)\b|(?:\b|\s)(минус\w*|караоке|инструментал\w*)(?:\b|\s|$)/i;
 
 const COVER_LIVE_PENALTY_RE =
-	/(?:^|[\s(\[|\-_/.,!?"'«»])(cover|кавер\w*|fandub|fan\s*dub|фандаб\w*|дубляж\w*|перепев\w*|на\s+русском|utattemita|歌ってみた|guitar|на\s+гитар\w*|на\s+гітар\w*|fingerstyle|piano\s+cover|live\b|лайв\b|концерт\w*|concert|acoustic|акустик\w*|репетиц\w*|unplugged|bootleg|reupload|перезалив\w*|remix|ремикс\w*|jersey\s*club|lofi|lo-fi|phonk|5x\s*loop|10x\s*loop|edit)(?:$|[\s)\]|\-_/.,!?"'«»])/i;
+	/(?:^|[\s(\[|\-_/.,!?"'«»])(cover|кавер\w*|fandub|fan\s*dub|фандаб\w*|дубляж\w*|перепев\w*|на\s+русском|utattemita|歌ってみた|guitar|на\s+гитар\w*|на\s+гітар\w*|fingerstyle|piano\s+cover|live\b|лайв\b|концерт\w*|concert|acoustic|акустик\w*|репетиц\w*|unplugged|bootleg|reupload|перезалив\w*|remix|ремикс\w*|jersey\s*club|lofi|lo-fi|phonk|5x\s*loop|10x\s*loop|edit|snippet|сниппет\w*|unofficial\s*(?:mv|music\s*video|video)|lyrics?\s*video)(?:$|[\s)\]|\-_/.,!?"'«»])/i;
+
+const VIDEO_EDIT_ARTIFACT_RE = /\|\||[♪♫♥❤]|(?:\b(?:720p|1080p|4k|60fps|cabr|cs\s*1\.6)\b)/i;
 
 const CYRILLIC_CHAR_RE = /[а-яёіїєґ]/i;
 
@@ -191,7 +193,9 @@ export function relevanceScore(track: UnifiedTrack, query: string): number {
 	if (exactTitleMatch) {
 		score += 110;
 	}
-	if (titleNorm.startsWith(normalizedQuery)) {
+	// Do NOT reward repeating the artist name at the start of a YouTube video title
+	// (e.g. "sputn1k || Hypnotic ♪" must not outrank real catalog songs by sputn1k)
+	if (!exactArtistMatch && titleNorm.startsWith(normalizedQuery)) {
 		score += 24;
 	}
 	if (
@@ -218,12 +222,21 @@ export function relevanceScore(track: UnifiedTrack, query: string): number {
 		}
 	}
 
-	// Official catalog & official YouTube Music artist sources rank above random SoundCloud fan re-uploads
-	const hasOfficialSource = (track.sources ?? []).some(
-		s => s.providerId === 'spotify' || s.providerId === 'deezer' || s.providerId === 'ytmusic'
-	);
-	if (hasOfficialSource) {
-		score += 26;
+	// Official streaming catalog (Spotify / Deezer) and multi-provider corroborated releases
+	// must outrank lone YouTube video uploads or unverified fan re-uploads
+	const sourceProviders = new Set((track.sources ?? []).map(s => s.providerId));
+	const hasCatalogSource = sourceProviders.has('spotify') || sourceProviders.has('deezer');
+	const hasYouTubeSource = sourceProviders.has('ytmusic');
+	if (hasCatalogSource) {
+		score += 38;
+	} else if (hasYouTubeSource) {
+		score += 14;
+	}
+	if (sourceProviders.size >= 2) {
+		score += 18;
+	}
+	if (!hasCatalogSource && VIDEO_EDIT_ARTIFACT_RE.test(track.title)) {
+		score -= 70;
 	}
 	if (
 		track.providerId === 'soundcloud' &&

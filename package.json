@@ -1,6 +1,6 @@
 {
   "name": "unisono",
-  "version": "1.6.6",
+  "version": "1.6.7",
   "type": "module",
   "description": "Desktop music player aggregator",
   "appId": "app.unisono.player",

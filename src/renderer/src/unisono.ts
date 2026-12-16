@@ -762,16 +762,16 @@ export const unisono = {
 	updater: {
 		getConfig: (): Promise<UpdaterConfigState> =>
 			getAPI().updater?.getConfig() ??
-			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.6' }),
+			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.7' }),
 		setConfig: (partial: { repo?: string; autoCheck?: boolean }): Promise<UpdaterConfigState> =>
 			getAPI().updater?.setConfig(partial) ??
-			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.6' }),
+			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.7' }),
 		check: (): Promise<UpdateCheckResult> =>
 			getAPI().updater?.check() ??
 			Promise.resolve({
 				configured: true,
 				repo: 'R0m4XDD/Unisono',
-				currentVersion: '1.6.6',
+				currentVersion: '1.6.7',
 				latestVersion: null,
 				hasUpdate: false,
 				releaseName: null,

@@ -355,7 +355,22 @@ class AppUpdaterService {
 			return { ok: false, error: 'Прямой .exe-файл в релизе не найден — открыта страница GitHub' };
 		}
 
-		const destPath = path.join(app.getPath('temp'), `Unisono-Update-${info.latestVersion}.exe`);
+		const tempDir = app.getPath('temp');
+		// Clean up obsolete older Unisono-Update-*.exe installers from temp
+		try {
+			for (const name of fs.readdirSync(tempDir)) {
+				if (
+					/^Unisono-Update-.*\.exe$/i.test(name) &&
+					name !== `Unisono-Update-${info.latestVersion}.exe`
+				) {
+					fs.unlinkSync(path.join(tempDir, name));
+				}
+			}
+		} catch {
+			// ignore cleanup errors
+		}
+
+		const destPath = path.join(tempDir, `Unisono-Update-${info.latestVersion}.exe`);
 		this.isDownloading = true;
 		try {
 			this.emitProgress({
@@ -390,50 +405,70 @@ class AppUpdaterService {
 
 		try {
 			if (process.platform === 'win32') {
-				// NSIS /S (silent mode) skips runAfterFinish when oneClick=false,
-				// so a hidden detached PowerShell helper waits for this process to exit,
-				// runs the installer silently with -Wait, and then relaunches Unisono.exe.
+				// Detached powershell.exe with windowsHide silently exits on Windows without executing -File.
+				// A detached cmd.exe batch helper reliably waits for all Unisono.exe processes to exit,
+				// runs NSIS silently into the exact existing install directory (/S /D=...),
+				// relaunches Unisono.exe, and deletes itself.
 				const exePath = process.execPath;
+				const installDir = path.dirname(exePath);
+				const exeName = path.basename(exePath) || 'Unisono.exe';
 				const fallbackExe = path.join(
 					process.env['LOCALAPPDATA'] || '',
 					'Programs',
 					'Unisono',
 					'Unisono.exe'
 				);
-				const helperPath = path.join(app.getPath('temp'), `unisono-relaunch-${Date.now()}.ps1`);
-				const esc = (p: string): string => p.replace(/'/g, "''");
-				const script = [
-					`$pidToWait = ${process.pid}`,
-					`for ($i = 0; $i -lt 30; $i++) {`,
-					`  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }`,
-					`  Start-Sleep -Milliseconds 250`,
-					`}`,
-					`Start-Process -FilePath '${esc(filePath)}' -ArgumentList '/S' -Wait`,
-					`$target = '${esc(exePath)}'`,
-					`if (-not (Test-Path -LiteralPath $target)) { $target = '${esc(fallbackExe)}' }`,
-					`if (Test-Path -LiteralPath $target) { Start-Process -FilePath $target }`,
-					`Remove-Item -LiteralPath '${esc(helperPath)}' -Force -ErrorAction SilentlyContinue`,
-				].join('\r\n');
+				const tempDir = app.getPath('temp');
+				const helperPath = path.join(tempDir, `unisono-relaunch-${Date.now()}.cmd`);
+				const logPath = path.join(tempDir, 'unisono-updater-last.log');
+				const safeCmdVal = (p: string): string => p.replace(/%/g, '%%');
 
-				fs.writeFileSync(helperPath, script, 'utf-8');
-				const child = spawn(
-					'powershell.exe',
-					[
-						'-NoProfile',
-						'-NonInteractive',
-						'-WindowStyle',
-						'Hidden',
-						'-ExecutionPolicy',
-						'Bypass',
-						'-File',
-						helperPath,
-					],
-					{
-						detached: true,
-						windowsHide: true,
-						stdio: 'ignore',
-					}
-				);
+				const lines = [
+					'@echo off',
+					'chcp 65001 >nul 2>&1',
+					`echo [%date% %time%] Starting Unisono update helper > "${safeCmdVal(logPath)}"`,
+					`set "INSTALLER=${safeCmdVal(filePath)}"`,
+					`set "TARGET_EXE=${safeCmdVal(exePath)}"`,
+					`set "FALLBACK_EXE=${safeCmdVal(fallbackExe)}"`,
+					`set "INSTALL_DIR=${safeCmdVal(installDir)}"`,
+					`set "EXE_NAME=${safeCmdVal(exeName)}"`,
+					'set /a TRIES=0',
+					':waitloop',
+					'tasklist /FI "IMAGENAME eq %EXE_NAME%" 2>nul | find /I "%EXE_NAME%" >nul',
+					'if errorlevel 1 goto runinstall',
+					'set /a TRIES+=1',
+					'if %TRIES% GEQ 12 (',
+					'  echo [%date% %time%] Force closing remaining %EXE_NAME% processes >> "' +
+						safeCmdVal(logPath) +
+						'"',
+					'  taskkill /F /IM "%EXE_NAME%" >nul 2>&1',
+					'  ping -n 2 127.0.0.1 >nul',
+					'  goto runinstall',
+					')',
+					'ping -n 2 127.0.0.1 >nul',
+					'goto waitloop',
+					':runinstall',
+					`echo [%date% %time%] Running installer /S /D=%INSTALL_DIR% >> "${safeCmdVal(logPath)}"`,
+					'start "" /wait "%INSTALLER%" /S /D=%INSTALL_DIR%',
+					`echo [%date% %time%] Installer exit=%ERRORLEVEL% >> "${safeCmdVal(logPath)}"`,
+					'ping -n 2 127.0.0.1 >nul',
+					'if exist "%TARGET_EXE%" (',
+					`  echo [%date% %time%] Relaunching %TARGET_EXE% >> "${safeCmdVal(logPath)}"`,
+					'  start "" "%TARGET_EXE%"',
+					') else if exist "%FALLBACK_EXE%" (',
+					`  echo [%date% %time%] Relaunching fallback %FALLBACK_EXE% >> "${safeCmdVal(logPath)}"`,
+					'  start "" "%FALLBACK_EXE%"',
+					')',
+					'del /f /q "%INSTALLER%" >nul 2>&1',
+					'del /f /q "%~f0" >nul 2>&1',
+				];
+
+				fs.writeFileSync(helperPath, lines.join('\r\n') + '\r\n', 'utf-8');
+				const child = spawn(process.env['ComSpec'] || 'cmd.exe', ['/d', '/c', helperPath], {
+					detached: true,
+					windowsHide: true,
+					stdio: 'ignore',
+				});
 				child.unref();
 			} else {
 				const child = spawn(filePath, ['/S'], {

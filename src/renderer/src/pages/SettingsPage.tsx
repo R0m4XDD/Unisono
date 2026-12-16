@@ -1535,7 +1535,7 @@ export function SettingsPage() {
 					{/* === ПЛЕЕР: Авто-волна и текст === */}
 					{showSection(
 						'playback',
-						'плеер авто-волна волна wave текст караоке слова строки воспроизведение эквалайзер eq бас preamp лимитер'
+						'плеер авто-волна волна wave текст караоке слова строки воспроизведение эквалайзер eq autoeq наушники бас preamp лимитер pitch tempo скорость тональность высота'
 					) && (
 						<div className={`${CARD_CLS} p-5`}>
 							<h2 className="text-sm font-semibold text-foreground mb-3">Настройки плеера</h2>

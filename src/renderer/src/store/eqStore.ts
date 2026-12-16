@@ -1,5 +1,6 @@
 ﻿import { create } from 'zustand';
 import { playerEngine, EQ_FREQUENCIES } from '../audio/PlayerEngine';
+import { getAutoEqPresetById } from '../audio/autoEqPresets';
 
 export interface EqPreset {
 	id: string;
@@ -66,6 +67,7 @@ const EQ_STORAGE_KEY = 'unisono-eq-v1';
 interface PersistedEq {
 	enabled: boolean;
 	presetId: string;
+	autoEqId: string | null;
 	gains: number[];
 	preamp: number;
 	limiterEnabled: boolean;
@@ -79,6 +81,7 @@ function loadInitialEq(): PersistedEq {
 	const fallback: PersistedEq = {
 		enabled: false,
 		presetId: 'flat',
+		autoEqId: null,
 		gains: new Array(EQ_FREQUENCIES.length).fill(0),
 		preamp: 0,
 		limiterEnabled: true,
@@ -92,9 +95,14 @@ function loadInitialEq(): PersistedEq {
 			Array.isArray(parsed.gains) && parsed.gains.length === EQ_FREQUENCIES.length
 				? parsed.gains.map(v => clampDb(Number(v) || 0))
 				: fallback.gains;
+		const validAutoEqId =
+			typeof parsed.autoEqId === 'string' && getAutoEqPresetById(parsed.autoEqId)
+				? parsed.autoEqId
+				: null;
 		return {
 			enabled: Boolean(parsed.enabled),
 			presetId: typeof parsed.presetId === 'string' ? parsed.presetId : 'custom',
+			autoEqId: validAutoEqId,
 			gains,
 			preamp: clampDb(Number(parsed.preamp) || 0),
 			limiterEnabled: parsed.limiterEnabled !== false,
@@ -126,6 +134,8 @@ interface EqStoreState extends PersistedEq {
 	setPreamp: (db: number) => void;
 	setLimiterEnabled: (enabled: boolean) => void;
 	applyPreset: (presetId: string) => void;
+	applyAutoEq: (autoEqId: string) => void;
+	clearAutoEq: () => void;
 	reset: () => void;
 }
 
@@ -144,6 +154,7 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 		const next: PersistedEq = {
 			enabled,
 			presetId: get().presetId,
+			autoEqId: get().autoEqId,
 			gains: get().gains,
 			preamp: get().preamp,
 			limiterEnabled: get().limiterEnabled,
@@ -159,6 +170,7 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 		const next: PersistedEq = {
 			enabled: true,
 			presetId: 'custom',
+			autoEqId: null,
 			gains,
 			preamp: get().preamp,
 			limiterEnabled: get().limiterEnabled,
@@ -172,6 +184,7 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 		const next: PersistedEq = {
 			enabled: get().enabled,
 			presetId: get().presetId,
+			autoEqId: get().autoEqId,
 			gains: get().gains,
 			preamp,
 			limiterEnabled: get().limiterEnabled,
@@ -184,6 +197,7 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 		const next: PersistedEq = {
 			enabled: get().enabled,
 			presetId: get().presetId,
+			autoEqId: get().autoEqId,
 			gains: get().gains,
 			preamp: get().preamp,
 			limiterEnabled,
@@ -198,8 +212,37 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 		const next: PersistedEq = {
 			enabled: preset.id === 'flat' ? get().enabled : true,
 			presetId: preset.id,
+			autoEqId: null,
 			gains: [...preset.gains],
 			preamp: preset.preamp,
+			limiterEnabled: get().limiterEnabled,
+		};
+		set(next);
+		saveAndApply(next);
+	},
+
+	applyAutoEq: (autoEqId: string) => {
+		const preset = getAutoEqPresetById(autoEqId);
+		if (!preset) return;
+		const next: PersistedEq = {
+			enabled: true,
+			presetId: 'autoeq',
+			autoEqId: preset.id,
+			gains: preset.gains.map(v => clampDb(v)),
+			preamp: clampDb(preset.preamp),
+			limiterEnabled: get().limiterEnabled,
+		};
+		set(next);
+		saveAndApply(next);
+	},
+
+	clearAutoEq: () => {
+		const next: PersistedEq = {
+			enabled: get().enabled,
+			presetId: 'flat',
+			autoEqId: null,
+			gains: new Array(EQ_FREQUENCIES.length).fill(0),
+			preamp: 0,
 			limiterEnabled: get().limiterEnabled,
 		};
 		set(next);
@@ -210,6 +253,7 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 		const next: PersistedEq = {
 			enabled: get().enabled,
 			presetId: 'flat',
+			autoEqId: null,
 			gains: new Array(EQ_FREQUENCIES.length).fill(0),
 			preamp: 0,
 			limiterEnabled: true,

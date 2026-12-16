@@ -1,3 +1,5 @@
+import { PitchShifterNode, computeEffectivePlayback } from './PitchShifterNode';
+
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -15,6 +17,10 @@ export interface DspStudioState {
 	karaokeMode?: boolean;
 	autoNormalize?: boolean;
 	balance: number; // -1 (left) .. 0 (center) .. +1 (right)
+	tempo?: number; // 0.5 .. 1.5 (default 1.0)
+	tempoOverride?: boolean; // true when user explicitly overrides vibe speed
+	pitchSemitones?: number; // -6 .. +6 (default 0)
+	preservePitch?: boolean; // default true
 }
 
 export interface EqualizerState {
@@ -174,6 +180,7 @@ interface HlsInstance {
 export class PlayerEngine extends EventEmitter {
 	private audio: AudioElementWithSink;
 	private gainNode: GainNode | null = null;
+	private pitchShifterNode: PitchShifterNode | null = null;
 	private preampNode: GainNode | null = null;
 	private eqFilters: BiquadFilterNode[] = [];
 	private vibeBassNode: BiquadFilterNode | null = null;
@@ -217,6 +224,10 @@ export class PlayerEngine extends EventEmitter {
 		monoMode: false,
 		karaokeMode: false,
 		balance: 0,
+		tempo: 1,
+		tempoOverride: false,
+		pitchSemitones: 0,
+		preservePitch: true,
 	};
 	private analyser: AnalyserNode | null = null;
 	private mediaSource: MediaElementAudioSourceNode | null = null;
@@ -486,7 +497,7 @@ export class PlayerEngine extends EventEmitter {
 				navigator.mediaSession.setPositionState({
 					position: Math.min(this.audio.currentTime || 0, duration),
 					duration,
-					playbackRate: 1,
+					playbackRate: this.audio.playbackRate || 1,
 				} as unknown as MediaPositionState);
 			}
 		} catch (e) {
@@ -583,22 +594,32 @@ export class PlayerEngine extends EventEmitter {
 	}
 
 	private applyPlaybackSpeed(): void {
-		const vibe = this.dspState.vibePreset;
-		let rate = 1;
-		let preservesPitch = true;
-		if (vibe === 'slowed-reverb') {
-			rate = 0.84;
-			preservesPitch = false;
-		} else if (vibe === 'nightcore') {
-			rate = 1.22;
-			preservesPitch = false;
-		}
+		const effective = computeEffectivePlayback({
+			vibePreset: this.dspState.vibePreset,
+			tempo: this.dspState.tempo,
+			tempoOverride: this.dspState.tempoOverride,
+			pitchSemitones: this.dspState.pitchSemitones,
+			preservePitch: this.dspState.preservePitch,
+		});
 		try {
-			this.audio.preservesPitch = preservesPitch;
-			this.audio.webkitPreservesPitch = preservesPitch;
-			this.audio.playbackRate = rate;
+			this.audio.preservesPitch = effective.preservesPitch;
+			this.audio.webkitPreservesPitch = effective.preservesPitch;
+			this.audio.playbackRate = effective.playbackRate;
 		} catch {
 			// Ignore playbackRate errors before audio is ready
+		}
+		this.pitchShifterNode?.setPitchSemitones(effective.pitchShiftSemitones);
+		try {
+			const dur = this.audio.duration;
+			if (Number.isFinite(dur) && dur > 0) {
+				navigator.mediaSession.setPositionState({
+					position: Math.min(this.audio.currentTime || 0, dur),
+					duration: dur,
+					playbackRate: effective.playbackRate,
+				} as unknown as MediaPositionState);
+			}
+		} catch {
+			// Ignore MediaSession errors
 		}
 	}
 
@@ -764,6 +785,7 @@ export class PlayerEngine extends EventEmitter {
 
 			try {
 				this.mediaSource = this.audioContext.createMediaElementSource(this.audio);
+				this.pitchShifterNode = new PitchShifterNode(this.audioContext);
 				this.preampNode = this.audioContext.createGain();
 				this.eqFilters = EQ_FREQUENCIES.map((freq, idx) => {
 					const filter = this.audioContext!.createBiquadFilter();
@@ -854,6 +876,8 @@ export class PlayerEngine extends EventEmitter {
 				this.limiterNode.release.value = 0.15;
 
 				let tail: AudioNode = this.mediaSource;
+				tail.connect(this.pitchShifterNode.input);
+				tail = this.pitchShifterNode.output;
 				tail.connect(this.preampNode);
 				tail = this.preampNode;
 				for (const filter of this.eqFilters) {
@@ -1301,7 +1325,7 @@ export class PlayerEngine extends EventEmitter {
 				navigator.mediaSession.setPositionState({
 					duration: dur,
 					position: clamped,
-					playbackRate: 1,
+					playbackRate: this.audio.playbackRate || 1,
 				} as unknown as MediaPositionState);
 			}
 		} catch {
@@ -1514,6 +1538,8 @@ export class PlayerEngine extends EventEmitter {
 		this.isSwitchingSource = false;
 		this.clearStartupWatchdog();
 		this.destroyHls();
+		this.pitchShifterNode?.dispose();
+		this.pitchShifterNode = null;
 		this.audio.pause();
 		this.audio.src = '';
 		this.removeAllListeners();

@@ -5,6 +5,7 @@ import {
 	type AcousticSpaceId,
 	type DspStudioState,
 } from '../audio/PlayerEngine';
+import { clampPitchSemitones, clampTempo } from '../audio/PitchShifterNode';
 import { ambientMixerEngine, type AmbientLevels } from '../audio/AmbientMixerEngine';
 
 export type { VibePresetId, AcousticSpaceId, AmbientLevels };
@@ -93,6 +94,10 @@ const STORAGE_KEY = 'unisono-audio-studio-v1';
 interface PersistedStudioState extends DspStudioState {
 	karaokeMode: boolean;
 	autoNormalize: boolean;
+	tempo: number;
+	tempoOverride: boolean;
+	pitchSemitones: number;
+	preservePitch: boolean;
 	smartCueEnabled: boolean;
 	edgeControlsEnabled: boolean;
 	outputDeviceId: string;
@@ -131,6 +136,10 @@ function loadInitialStudio(): PersistedStudioState {
 		monoMode: false,
 		karaokeMode: false,
 		autoNormalize: true,
+		tempo: 1,
+		tempoOverride: false,
+		pitchSemitones: 0,
+		preservePitch: true,
 		smartCueEnabled: false,
 		edgeControlsEnabled: true,
 		balance: 0,
@@ -169,6 +178,11 @@ function loadInitialStudio(): PersistedStudioState {
 			monoMode: Boolean(parsed.monoMode),
 			karaokeMode: Boolean(parsed.karaokeMode),
 			autoNormalize: parsed.autoNormalize !== false,
+			tempo: typeof parsed.tempo === 'number' ? clampTempo(parsed.tempo) : 1,
+			tempoOverride: Boolean(parsed.tempoOverride),
+			pitchSemitones:
+				typeof parsed.pitchSemitones === 'number' ? clampPitchSemitones(parsed.pitchSemitones) : 0,
+			preservePitch: parsed.preservePitch !== false,
 			smartCueEnabled: Boolean(parsed.smartCueEnabled),
 			edgeControlsEnabled: parsed.edgeControlsEnabled !== false,
 			balance:
@@ -247,6 +261,10 @@ interface AudioStudioStore extends PersistedStudioState {
 	setMonoMode: (enabled: boolean) => void;
 	setKaraokeMode: (enabled: boolean) => void;
 	setAutoNormalize: (enabled: boolean) => void;
+	setTempo: (tempo: number) => void;
+	setPitchSemitones: (semitones: number) => void;
+	setPreservePitch: (preservePitch: boolean) => void;
+	resetPitchTempo: () => void;
 	setSmartCueEnabled: (enabled: boolean) => void;
 	setEdgeControlsEnabled: (enabled: boolean) => void;
 	setBalance: (balance: number) => void;
@@ -290,6 +308,10 @@ function syncEngines(st: PersistedStudioState): void {
 		karaokeMode: st.karaokeMode,
 		autoNormalize: st.autoNormalize,
 		balance: st.balance,
+		tempo: st.tempo,
+		tempoOverride: st.tempoOverride,
+		pitchSemitones: st.pitchSemitones,
+		preservePitch: st.preservePitch,
 	});
 	playerEngine.setCrossfadeSeconds(st.crossfadeSeconds);
 	playerEngine.setSmartCueEnabled(st.smartCueEnabled);
@@ -315,6 +337,10 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 			monoMode: s.monoMode,
 			karaokeMode: s.karaokeMode,
 			autoNormalize: s.autoNormalize,
+			tempo: s.tempo,
+			tempoOverride: s.tempoOverride,
+			pitchSemitones: s.pitchSemitones,
+			preservePitch: s.preservePitch,
 			smartCueEnabled: s.smartCueEnabled,
 			edgeControlsEnabled: s.edgeControlsEnabled,
 			balance: s.balance,
@@ -419,7 +445,11 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 		sleepRemainingSec: 0,
 
 		setVibePreset: vibePreset => {
-			set({ vibePreset });
+			if (vibePreset === 'slowed-reverb' || vibePreset === 'nightcore') {
+				set({ vibePreset, tempo: 1, tempoOverride: false });
+			} else {
+				set({ vibePreset });
+			}
 			const next = extractPersisted();
 			persistStudio(next);
 			playerEngine.setDspState(next);
@@ -455,6 +485,39 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 
 		setAutoNormalize: autoNormalize => {
 			set({ autoNormalize });
+			const next = extractPersisted();
+			persistStudio(next);
+			playerEngine.setDspState(next);
+		},
+
+		setTempo: tempo => {
+			const clamped = clampTempo(tempo);
+			const vibe = get().vibePreset;
+			const isSpeedVibe = vibe === 'slowed-reverb' || vibe === 'nightcore';
+			const tempoOverride = Math.abs(clamped - 1) >= 0.005 || isSpeedVibe;
+			set({ tempo: clamped, tempoOverride });
+			const next = extractPersisted();
+			persistStudio(next);
+			playerEngine.setDspState(next);
+		},
+
+		setPitchSemitones: semitones => {
+			const clamped = clampPitchSemitones(semitones);
+			set({ pitchSemitones: clamped });
+			const next = extractPersisted();
+			persistStudio(next);
+			playerEngine.setDspState(next);
+		},
+
+		setPreservePitch: preservePitch => {
+			set({ preservePitch });
+			const next = extractPersisted();
+			persistStudio(next);
+			playerEngine.setDspState(next);
+		},
+
+		resetPitchTempo: () => {
+			set({ tempo: 1, tempoOverride: false, pitchSemitones: 0, preservePitch: true });
 			const next = extractPersisted();
 			persistStudio(next);
 			playerEngine.setDspState(next);
@@ -510,6 +573,10 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 				monoMode: false,
 				karaokeMode: false,
 				balance: 0,
+				tempo: 1,
+				tempoOverride: false,
+				pitchSemitones: 0,
+				preservePitch: true,
 			});
 			const next = extractPersisted();
 			persistStudio(next);
@@ -704,6 +771,9 @@ export function useHasActiveAudioFx(): boolean {
 			s.monoMode ||
 			s.karaokeMode ||
 			s.balance !== 0 ||
+			s.tempo !== 1 ||
+			s.pitchSemitones !== 0 ||
+			!s.preservePitch ||
 			s.ambient.rain > 0 ||
 			s.ambient.vinyl > 0 ||
 			s.ambient.storm > 0 ||
