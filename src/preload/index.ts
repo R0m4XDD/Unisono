@@ -1,49 +1,609 @@
 // Preload script: bridges contextBridge with typed API
 // Only exposes the narrow unisono API, NOT raw ipcRenderer
 
+// @ts-check
+
+import {
+	WindowState,
+	Track,
+	Folder,
+	LibraryScanProgress,
+	UnifiedTrack,
+	ProviderCapabilities,
+	ProviderStatus,
+	Playlist,
+	StreamingFavorite,
+	MusicVideoResult,
+} from '../shared/types';
+
 import { contextBridge, ipcRenderer } from 'electron';
+
+interface GameOverlayToastPayload {
+	title: string;
+	artist: string;
+	artwork?: string;
+	isPlaying: boolean;
+	durationMs?: number;
+	position?: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+}
+
+interface ImportedUrlResult {
+	kind: 'track' | 'playlist';
+	source: 'youtube' | 'soundcloud' | 'spotify';
+	name: string;
+	tracks: UnifiedTrack[];
+}
 
 // Expose only the necessary API to the renderer process
 contextBridge.exposeInMainWorld('unisono', {
 	// App info
-	getInfo: (): Promise<{
-		name: string;
-		version: string;
-		platform: string;
-		arch: string;
-	}> => {
+	getInfo: () => {
 		return ipcRenderer.invoke('unisono:app:getInfo');
 	},
 
 	// Window controls
-	minimize: (): Promise<void> => {
+	minimize: () => {
 		return ipcRenderer.invoke('unisono:window:minimize');
 	},
 
-	toggleMaximize: (): Promise<void> => {
+	toggleMaximize: () => {
 		return ipcRenderer.invoke('unisono:window:toggle-maximize');
 	},
 
-	close: (): Promise<void> => {
+	close: () => {
 		return ipcRenderer.invoke('unisono:window:close');
 	},
 
+	// Get initial window state
+	getWindowState: () => {
+		return ipcRenderer.invoke('unisono:window:get-state');
+	},
+
 	// Window state subscription
-	onStateChange: (
-		cb: (state: {
-			isMaximized: boolean;
-			bounds: {
-				width: number;
-				height: number;
-				x: number;
-				y: number;
+	onStateChange: (cb: (state: WindowState) => void) => {
+		const listener = (_event: Electron.IpcRendererEvent, state: WindowState) => {
+			cb(state);
+		};
+		ipcRenderer.on('unisono:window:state', listener);
+		return () => {
+			ipcRenderer.removeListener('unisono:window:state', listener);
+		};
+	},
+
+	// Mini-player API
+	miniPlayer: {
+		toggle: () => ipcRenderer.invoke('unisono:mini:toggle'),
+		close: () => ipcRenderer.invoke('unisono:mini:close'),
+		focusMain: () => ipcRenderer.invoke('unisono:mini:focusMain'),
+		sendState: (state: unknown) => ipcRenderer.send('unisono:mini:state', state),
+		onState: (cb: (state: unknown) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state);
+			ipcRenderer.on('unisono:mini:state', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:mini:state', listener);
 			};
-		}) => void
-	): (() => void) => {
-		return ipcRenderer.invoke('unisono:window:on-state-change', cb) as unknown as () => void;
+		},
+		sendCommand: (cmd: { type: string; value?: number }) =>
+			ipcRenderer.send('unisono:mini:command', cmd),
+		onCommand: (cb: (cmd: { type: string; value?: number }) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, cmd: { type: string; value?: number }) =>
+				cb(cmd);
+			ipcRenderer.on('unisono:mini:command', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:mini:command', listener);
+			};
+		},
+	},
+
+	// Shortcut HUD & Global commands
+	onShortcutCommand: (cb: (action: string) => void) => {
+		const listener = (_event: Electron.IpcRendererEvent, action: string) => cb(action);
+		ipcRenderer.on('unisono:shortcut:command', listener);
+		return () => {
+			ipcRenderer.removeListener('unisono:shortcut:command', listener);
+		};
+	},
+
+	hud: {
+		show: (payload: unknown) => ipcRenderer.send('unisono:hud:show', payload),
+		onShow: (cb: (payload: unknown) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => cb(payload);
+			ipcRenderer.on('unisono:hud:show', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:hud:show', listener);
+			};
+		},
+	},
+
+	// Click-through Gaming Overlay API
+	overlay: {
+		showToast: (payload: GameOverlayToastPayload): Promise<boolean> =>
+			ipcRenderer.invoke('unisono:overlay:showToast', payload),
+		onData: (cb: (payload: GameOverlayToastPayload) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, payload: GameOverlayToastPayload) =>
+				cb(payload);
+			ipcRenderer.on('unisono:overlay:data', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:overlay:data', listener);
+			};
+		},
+		onHotkey: (cb: () => void) => {
+			const listener = () => cb();
+			ipcRenderer.on('unisono:overlay:hotkey', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:overlay:hotkey', listener);
+			};
+		},
+	},
+
+	// Windows Taskbar progress + Thumbar buttons
+	updateTaskbar: (payload: { progress: number; isPlaying: boolean; hasTrack: boolean }) =>
+		ipcRenderer.send('unisono:window:updateTaskbar', payload),
+
+	// Clipboard API
+	clipboard: {
+		readText: async (): Promise<string> => {
+			return ipcRenderer.invoke('unisono:clipboard:readText');
+		},
+	},
+
+	// Jam Room deep links (unisono://jam/<CODE>)
+	jam: {
+		onDeepLink: (cb: (code: string) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, code: string) => cb(code);
+			ipcRenderer.on('unisono:deeplink:jam', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:deeplink:jam', listener);
+			};
+		},
+	},
+
+	// Unified Local Server (Phone Remote, OBS Widget, REST/SSE API)
+	remote: {
+		getInfo: () => ipcRenderer.invoke('unisono:remote:getInfo'),
+		setEnabled: (enabled: boolean) => ipcRenderer.invoke('unisono:remote:setEnabled', enabled),
+		regenerateToken: () => ipcRenderer.invoke('unisono:remote:regenerateToken'),
+		sendState: (state: unknown) => ipcRenderer.send('unisono:remote:state', state),
+		onCommand: (cb: (cmd: { type: string; value?: number }) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, cmd: { type: string; value?: number }) =>
+				cb(cmd);
+			ipcRenderer.on('unisono:remote:command', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:remote:command', listener);
+			};
+		},
+	},
+
+	// Game Process Auto-Rules & Push-to-Duck
+	gameWatcher: {
+		getStatus: () => ipcRenderer.invoke('unisono:game:getStatus'),
+		configure: (enabled: boolean, customProcesses?: string[]) =>
+			ipcRenderer.invoke('unisono:game:configure', enabled, customProcesses),
+		onStatus: (
+			cb: (status: {
+				enabled: boolean;
+				activeGame: string | null;
+				customProcesses: string[];
+			}) => void
+		) => {
+			const listener = (
+				_event: Electron.IpcRendererEvent,
+				status: { enabled: boolean; activeGame: string | null; customProcesses: string[] }
+			) => cb(status);
+			ipcRenderer.on('unisono:game:status', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:game:status', listener);
+			};
+		},
+		onDuckToggle: (cb: () => void) => {
+			const listener = () => cb();
+			ipcRenderer.on('unisono:game:duckToggle', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:game:duckToggle', listener);
+			};
+		},
+		onEcoToggle: (cb: () => void) => {
+			const listener = () => cb();
+			ipcRenderer.on('unisono:game:ecoToggle', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:game:ecoToggle', listener);
+			};
+		},
+	},
+
+	// Global media commands subscription
+	onMediaCommand: (cb: (action: 'play-pause' | 'next' | 'prev') => void) => {
+		const listener = (
+			_event: Electron.IpcRendererEvent,
+			action: 'play-pause' | 'next' | 'prev'
+		) => {
+			cb(action);
+		};
+		ipcRenderer.on('unisono:media:command', listener);
+		return () => {
+			ipcRenderer.removeListener('unisono:media:command', listener);
+		};
+	},
+
+	// Library API
+	library: {
+		selectFolder: async () => {
+			return ipcRenderer.invoke('unisono:library:selectFolder');
+		},
+
+		getFolders: async (): Promise<Folder[]> => {
+			return ipcRenderer.invoke('unisono:library:getFolders');
+		},
+
+		removeFolder: async (folderPath: string): Promise<{ ok: boolean }> => {
+			return ipcRenderer.invoke('unisono:library:removeFolder', folderPath);
+		},
+
+		scanFolder: async (
+			folderPath: string,
+			_onProgress?: (progress: LibraryScanProgress) => void
+		): Promise<{ ok: boolean; result?: unknown; error?: string }> => {
+			return ipcRenderer.invoke('unisono:library:scanFolder', folderPath);
+		},
+
+		getTracks: async (): Promise<Track[]> => {
+			return ipcRenderer.invoke('unisono:library:getTracks');
+		},
+
+		searchTracks: async (query: string): Promise<Track[]> => {
+			return ipcRenderer.invoke('unisono:library:searchTracks', query);
+		},
+	},
+
+	// Providers API
+	providers: {
+		list: async (): Promise<
+			Array<{
+				id: string;
+				name: string;
+				capabilities: ProviderCapabilities;
+				enabled: boolean;
+				status: ProviderStatus;
+			}>
+		> => {
+			return ipcRenderer.invoke('unisono:providers:list');
+		},
+
+		toggle: async (providerId: string, enabled: boolean): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:providers:toggle', providerId, enabled);
+		},
+
+		searchAll: async (query: string): Promise<UnifiedTrack[]> => {
+			return ipcRenderer.invoke('unisono:providers:searchAll', query);
+		},
+		getArtistProfile: (artistName: string) =>
+			ipcRenderer.invoke('unisono:providers:getArtistProfile', artistName),
+		searchArtists: (query: string) => ipcRenderer.invoke('unisono:providers:searchArtists', query),
+		getAlbumDetails: (
+			albumId: string,
+			source: string,
+			fallbackMeta?: {
+				artist?: string;
+				title?: string;
+				cover?: string;
+				releaseDate?: string;
+				recordType?: string;
+			}
+		) => ipcRenderer.invoke('unisono:providers:getAlbumDetails', albumId, source, fallbackMeta),
+
+		getStream: async (
+			providerId: string,
+			trackId: string,
+			forceRefresh?: boolean
+		): Promise<string> => {
+			return ipcRenderer.invoke('unisono:providers:getStream', providerId, trackId, forceRefresh);
+		},
+
+		getLibrary: async (): Promise<UnifiedTrack[]> => {
+			return ipcRenderer.invoke('unisono:providers:library');
+		},
+
+		getRelated: async (providerId: string, trackId: string): Promise<UnifiedTrack[]> => {
+			return ipcRenderer.invoke('unisono:providers:getRelated', providerId, trackId);
+		},
+
+		findMusicVideo: async (title: string, artist: string): Promise<MusicVideoResult | null> => {
+			return ipcRenderer.invoke('unisono:providers:findMusicVideo', title, artist);
+		},
+
+		importUrl: async (url: string): Promise<ImportedUrlResult | null> => {
+			return ipcRenderer.invoke('unisono:providers:importUrl', url);
+		},
+	},
+
+	// Playlists API
+	playlists: {
+		list: async (): Promise<Playlist[]> => {
+			return ipcRenderer.invoke('unisono:playlists:list');
+		},
+
+		create: async (name: string): Promise<Playlist> => {
+			return ipcRenderer.invoke('unisono:playlists:create', name);
+		},
+
+		rename: async (playlistId: string, name: string): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:rename', playlistId, name);
+		},
+
+		delete: async (playlistId: string): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:delete', playlistId);
+		},
+
+		addTrack: async (playlistId: string, track: UnifiedTrack): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:addTrack', playlistId, track);
+		},
+
+		removeTrack: async (playlistId: string, trackId: string): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:removeTrack', playlistId, trackId);
+		},
+
+		getTracks: async (playlistId: string): Promise<UnifiedTrack[]> => {
+			return ipcRenderer.invoke('unisono:playlists:getTracks', playlistId);
+		},
+
+		reorderTracks: async (playlistId: string, trackIds: string[]): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:reorderTracks', playlistId, trackIds);
+		},
+
+		moveTrack: async (
+			trackId: string,
+			fromPlaylistId: string,
+			toPlaylistId: string,
+			newPosition?: number
+		): Promise<boolean> => {
+			return ipcRenderer.invoke(
+				'unisono:playlists:moveTrack',
+				trackId,
+				fromPlaylistId,
+				toPlaylistId,
+				newPosition
+			);
+		},
+
+		reorder: async (playlistIds: string[]): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:reorder', playlistIds);
+		},
+
+		update: async (
+			playlistId: string,
+			updates: { name?: string; description?: string; coverDataUrl?: string | null }
+		): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:playlists:update', playlistId, updates);
+		},
+
+		get: async (playlistId: string): Promise<Playlist | null> => {
+			return ipcRenderer.invoke('unisono:playlists:get', playlistId);
+		},
+	},
+
+	// Favorites API
+	favorites: {
+		list: async (): Promise<UnifiedTrack[]> => {
+			return ipcRenderer.invoke('unisono:favorites:list');
+		},
+
+		toggle: async (trackId: string, track?: UnifiedTrack): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:favorites:toggle', trackId, track);
+		},
+
+		isFavorite: async (trackId: string): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:favorites:isFavorite', trackId);
+		},
+
+		addStreaming: async (favorite: StreamingFavorite): Promise<boolean> => {
+			return ipcRenderer.invoke('unisono:favorites:addStreaming', favorite);
+		},
+	},
+
+	// Lyrics API
+	lyrics: {
+		get: async (
+			artist: string,
+			title: string
+		): Promise<{
+			syncedLyrics?: string;
+			plainLyrics?: string;
+			error?: string;
+			offsetMs?: number;
+		}> => {
+			return ipcRenderer.invoke('unisono:lyrics:get', artist, title);
+		},
+		setOffset: async (
+			artist: string,
+			title: string,
+			offsetMs: number
+		): Promise<{ ok: boolean }> => {
+			return ipcRenderer.invoke('unisono:lyrics:setOffset', artist, title, offsetMs);
+		},
+		getOffset: async (artist: string, title: string): Promise<number> => {
+			return ipcRenderer.invoke('unisono:lyrics:getOffset', artist, title);
+		},
+		searchByText: async (
+			snippet: string
+		): Promise<
+			Array<{
+				artist: string;
+				title: string;
+				matchedLine: string;
+				score: number;
+				source: string;
+				track?: UnifiedTrack;
+			}>
+		> => {
+			return ipcRenderer.invoke('unisono:lyrics:searchByText', snippet);
+		},
+		translate: async (
+			lines: string[],
+			targetLang?: 'ru' | 'uk' | 'en'
+		): Promise<{
+			detectedLang: string;
+			translations: string[];
+			romanizations: string[];
+		}> => {
+			return ipcRenderer.invoke('unisono:lyrics:translate', lines, targetLang);
+		},
+	},
+
+	// Discord Rich Presence + Party & Join API
+	discord: {
+		update: async (payload: {
+			title: string;
+			artist: string;
+			album?: string;
+			artwork?: string;
+			isPlaying: boolean;
+			currentTime: number;
+			duration: number;
+			jam?: {
+				roomCode: string;
+				partySize: number;
+				partyMax: number;
+				mode: 'jam' | 'dj';
+			};
+		}): Promise<{ ok: boolean }> => {
+			return ipcRenderer.invoke('unisono:discord:update', payload);
+		},
+		clear: async (): Promise<{ ok: boolean }> => {
+			return ipcRenderer.invoke('unisono:discord:clear');
+		},
+		setConfig: async (
+			enabled: boolean,
+			clientId?: string
+		): Promise<{
+			enabled: boolean;
+			connected: boolean;
+			clientId: string;
+			username?: string;
+			error?: string;
+			autoAcceptJoinRequests?: boolean;
+			partyActive?: boolean;
+		}> => {
+			return ipcRenderer.invoke('unisono:discord:setConfig', enabled, clientId);
+		},
+		getStatus: async (): Promise<{
+			enabled: boolean;
+			connected: boolean;
+			clientId: string;
+			username?: string;
+			error?: string;
+			autoAcceptJoinRequests?: boolean;
+			partyActive?: boolean;
+		}> => {
+			return ipcRenderer.invoke('unisono:discord:getStatus');
+		},
+		setAutoAccept: async (
+			enabled: boolean
+		): Promise<{
+			enabled: boolean;
+			connected: boolean;
+			clientId: string;
+			username?: string;
+			error?: string;
+			autoAcceptJoinRequests?: boolean;
+			partyActive?: boolean;
+		}> => {
+			return ipcRenderer.invoke('unisono:discord:setAutoAccept', enabled);
+		},
+		respondJoinRequest: async (userId: string, accept: boolean): Promise<{ ok: boolean }> => {
+			return ipcRenderer.invoke('unisono:discord:respondJoinRequest', userId, accept);
+		},
+		onJoinRequest: (
+			cb: (req: {
+				userId: string;
+				username: string;
+				globalName?: string;
+				avatar?: string;
+				autoAccepted: boolean;
+			}) => void
+		) => {
+			const listener = (
+				_event: Electron.IpcRendererEvent,
+				req: {
+					userId: string;
+					username: string;
+					globalName?: string;
+					avatar?: string;
+					autoAccepted: boolean;
+				}
+			) => cb(req);
+			ipcRenderer.on('unisono:discord:joinRequest', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:discord:joinRequest', listener);
+			};
+		},
+	},
+
+	// On-the-fly Offline Audio Cache API
+	cache: {
+		getStats: async (): Promise<{
+			enabled: boolean;
+			maxSizeMb: number;
+			totalBytes: number;
+			trackCount: number;
+			cacheDir: string;
+		}> => ipcRenderer.invoke('unisono:cache:getStats'),
+		setConfig: async (partial: {
+			enabled?: boolean;
+			maxSizeMb?: number;
+		}): Promise<{
+			enabled: boolean;
+			maxSizeMb: number;
+			totalBytes: number;
+			trackCount: number;
+			cacheDir: string;
+		}> => ipcRenderer.invoke('unisono:cache:setConfig', partial),
+		clear: async (): Promise<{
+			enabled: boolean;
+			maxSizeMb: number;
+			totalBytes: number;
+			trackCount: number;
+			cacheDir: string;
+		}> => ipcRenderer.invoke('unisono:cache:clear'),
+		hasKeys: async (keys: string[]): Promise<string[]> =>
+			ipcRenderer.invoke('unisono:cache:hasKeys', keys),
+		openFolder: async (): Promise<boolean> => ipcRenderer.invoke('unisono:cache:openFolder'),
+	},
+
+	// Built-in GitHub Releases Self-Updater API
+	updater: {
+		getConfig: async () => ipcRenderer.invoke('unisono:updater:getConfig'),
+		setConfig: async (partial: { repo?: string; autoCheck?: boolean }) =>
+			ipcRenderer.invoke('unisono:updater:setConfig', partial),
+		check: async () => ipcRenderer.invoke('unisono:updater:check'),
+		download: async () => ipcRenderer.invoke('unisono:updater:download'),
+		install: async () => ipcRenderer.invoke('unisono:updater:install'),
+		onProgress: (cb: (ev: unknown) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, ev: unknown) => cb(ev);
+			ipcRenderer.on('unisono:updater:progress', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:updater:progress', listener);
+			};
+		},
+	},
+
+	// User-configured Network Proxy (HTTP/HTTPS & SOCKS5, stored locally only)
+	proxy: {
+		getConfig: async () => ipcRenderer.invoke('unisono:proxy:getConfig'),
+		setConfig: async (partial: {
+			enabled?: boolean;
+			protocol?: 'http' | 'socks5';
+			host?: string;
+			port?: number;
+			username?: string;
+			password?: string;
+		}) => ipcRenderer.invoke('unisono:proxy:setConfig', partial),
+		test: async (partial?: {
+			enabled?: boolean;
+			protocol?: 'http' | 'socks5';
+			host?: string;
+			port?: number;
+			username?: string;
+			password?: string;
+		}) => ipcRenderer.invoke('unisono:proxy:test', partial),
 	},
 });
-
-// Block direct ipcRenderer access
-// This is enforced by contextIsolation: true and contextBridge.exposeInMainWorld
-// The renderer only has access to the unisono API, not the raw ipcRenderer

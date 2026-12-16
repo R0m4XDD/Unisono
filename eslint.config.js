@@ -9,10 +9,38 @@ export default [
 	// TypeScript parser
 	...tseslint.configs.recommended,
 
-	// Files to lint
+	// Ignore build output
 	{
-		files: ['**/*.{js,jsx,ts,tsx}'],
-		ignores: ['node_modules/**', 'dist/**', 'out/**'],
+		ignores: ['**/node_modules/**', '**/dist/**', '**/out/**'],
+	},
+
+	// Main and preload - CommonJS allowed
+	{
+		files: ['src/main/**/*.ts', 'src/preload/**/*.ts'],
+		languageOptions: {
+			ecmaVersion: 2022,
+			sourceType: 'commonjs',
+			globals: {
+				...globals.node,
+				...globals.es2022,
+			},
+			parser: tseslint.parser,
+		},
+		rules: {
+			'@typescript-eslint/no-require-imports': 'off',
+			'@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+			'@typescript-eslint/no-explicit-any': 'error',
+			'no-unused-vars': 'off',
+			'prettier/prettier': 'error',
+		},
+		plugins: {
+			prettier: pluginPrettier,
+		},
+	},
+
+	// Renderer - ESM with React
+	{
+		files: ['src/renderer/**/*.{js,jsx,ts,tsx}'],
 		languageOptions: {
 			ecmaVersion: 2022,
 			sourceType: 'module',
@@ -39,16 +67,10 @@ export default [
 			...tseslint.configs.recommended.rules,
 			...pluginPrettier.configs.recommended.rules,
 			'prettier/prettier': 'error',
-
-			// React rules
 			'react/react-in-jsx-scope': 'off',
 			'react/prop-types': 'off',
-
-			// TypeScript rules
 			'@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
 			'@typescript-eslint/no-explicit-any': 'error',
-
-			// General rules
 			'no-unused-vars': 'off',
 		},
 	},

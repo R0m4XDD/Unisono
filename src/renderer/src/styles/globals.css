@@ -1,0 +1,3016 @@
+@import './tokens.css';
+
+@font-face {
+	font-family: 'Unisono Display';
+	src: url('../assets/fonts/UnisonoDisplay.ttf') format('truetype');
+	font-weight: 100 900;
+	font-style: normal;
+	font-display: block;
+}
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+	* {
+		@apply border-border/20;
+	}
+
+	body {
+		@apply bg-background text-foreground antialiased;
+		font-family: var(--unisono-font, 'Space Grotesk', 'Rubik', 'Segoe UI', system-ui, sans-serif);
+		transition:
+			background-color 0.25s ease,
+			color 0.25s ease;
+	}
+}
+
+@layer components {
+	.focus-ring {
+		@apply focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+	}
+}
+
+@layer utilities {
+	.no-drag {
+		-webkit-app-region: no-drag;
+	}
+
+	.drag {
+		-webkit-app-region: drag;
+	}
+
+	.focus-mode-cursor-none {
+		cursor: none !important;
+	}
+	.focus-mode-cursor-none * {
+		cursor: none !important;
+	}
+}
+
+@layer base {
+	::-webkit-scrollbar {
+		width: 6px;
+		height: 6px;
+	}
+
+	::-webkit-scrollbar-track {
+		background: transparent;
+	}
+
+	::-webkit-scrollbar-thumb {
+		background: rgba(var(--border), 0.55);
+		border-radius: 9999px;
+		transition: background 0.2s ease;
+	}
+
+	::-webkit-scrollbar-thumb:hover {
+		background: rgba(var(--muted-foreground), 0.5);
+	}
+}
+
+/* Light tone tweaks */
+html[data-skin-tone='light'] .border-white\/10 {
+	border-color: rgba(0, 0, 0, 0.08) !important;
+}
+html[data-skin-tone='light'] .bg-white\/15 {
+	background-color: rgba(0, 0, 0, 0.08) !important;
+}
+
+/* Live blurred album-art ambient layer */
+.unisono-ambient-bg {
+	position: fixed;
+	inset: -48px;
+	background-size: cover;
+	background-position: center;
+	pointer-events: none;
+	z-index: 0;
+	transition:
+		background-image 0.7s ease,
+		opacity 0.5s ease;
+}
+
+.unisono-shell > *:not(.unisono-ambient-bg):not(.unisono-pet) {
+	position: relative;
+	z-index: 1;
+}
+
+/* Resizers hidden until hover */
+.unisono-resizer {
+	opacity: 0;
+	transition: opacity 0.2s ease;
+}
+.unisono-resizer:hover {
+	opacity: 0.5;
+}
+
+/* ============================================================
+   LIVE WALLPAPER GLASS OVERRIDE (чтобы обои просвечивали в любой теме)
+   ============================================================ */
+html[data-wallpaper='on'] .unisono-sidebar {
+	background: rgba(var(--skin-sidebar), 0.48) !important;
+	backdrop-filter: blur(14px) saturate(1.2);
+}
+
+html[data-wallpaper='on'] .unisono-main {
+	background: rgba(var(--background), 0.32) !important;
+	backdrop-filter: blur(6px);
+}
+
+html[data-wallpaper='on'] .unisono-right-panel {
+	background: rgba(var(--skin-sidebar), 0.52) !important;
+	backdrop-filter: blur(14px) saturate(1.2);
+}
+
+html[data-wallpaper='on'] .unisono-player-bar {
+	background: rgba(var(--skin-player), 0.68) !important;
+	backdrop-filter: blur(22px) saturate(1.35);
+}
+
+html[data-wallpaper='on'] .unisono-main .bg-card {
+	background-color: rgba(var(--card), 0.58) !important;
+	backdrop-filter: blur(12px);
+}
+
+html[data-wallpaper='on'][data-wallpaper-pixel='on'] .unisono-main {
+	background: rgba(var(--background), 0.22) !important;
+	backdrop-filter: none !important;
+}
+
+/* ============================================================
+   SEARCH PALETTE MODAL (Тема + Стекло поверх живых обоев)
+   ============================================================ */
+.unisono-search-modal {
+	background-color: rgba(var(--card), 0.92) !important;
+	border-color: rgba(var(--border), 0.65) !important;
+	color: rgb(var(--foreground)) !important;
+	transition:
+		border-radius 0.2s ease,
+		background-color 0.25s ease,
+		box-shadow 0.25s ease;
+}
+
+html[data-layout='neoglass'] .unisono-search-modal,
+html[data-layout='island'] .unisono-search-modal {
+	border-radius: 24px !important;
+	background-color: rgba(var(--card), 0.78) !important;
+	backdrop-filter: blur(26px) saturate(1.45);
+	border-color: rgba(var(--accent), 0.35) !important;
+	box-shadow:
+		0 24px 60px rgba(0, 0, 0, 0.58),
+		0 0 28px rgba(var(--accent), 0.16) !important;
+}
+
+html[data-layout='fluent'] .unisono-search-modal {
+	border-radius: 14px !important;
+	background-color: rgba(var(--card), 0.88) !important;
+	backdrop-filter: blur(24px) saturate(1.25);
+	border-color: rgba(var(--border), 0.45) !important;
+	box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45) !important;
+}
+
+html[data-wallpaper='on'] .unisono-search-modal {
+	background-color: rgba(var(--card), 0.66) !important;
+	backdrop-filter: blur(22px) saturate(1.35);
+}
+
+/* ============================================================
+   FOCUS MODE THEME ADAPTATION
+   ============================================================ */
+html[data-layout='neoglass'] [data-focus-mode='true'],
+html[data-layout='bento'] [data-focus-mode='true'],
+html[data-layout='island'] [data-focus-mode='true'],
+html[data-layout='fluent'] [data-focus-mode='true'] {
+	background:
+		radial-gradient(circle at 50% 25%, rgba(var(--accent), 0.2), transparent 60%),
+		linear-gradient(160deg, rgb(var(--background)) 0%, rgb(var(--skin-sidebar)) 100%) !important;
+	color: rgb(var(--foreground)) !important;
+}
+/* Companion Pet — поверх интерфейса вне flex-потока */
+.unisono-pet {
+	position: fixed !important;
+	z-index: 45 !important;
+}
+
+/* UNISONO_ANIMATION_PACK */
+@keyframes unisono-page-in {
+	from {
+		opacity: 0;
+		transform: translateY(10px) scale(0.995);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+@keyframes unisono-stagger-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes unisono-cover-in {
+	from {
+		opacity: 0.2;
+		transform: scale(1.06);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+@keyframes unisono-cover-glow {
+	0%,
+	100% {
+		box-shadow:
+			0 10px 30px rgba(0, 0, 0, 0.35),
+			0 0 18px rgba(var(--dynamic-accent, var(--accent)), 0.22);
+	}
+	50% {
+		box-shadow:
+			0 12px 36px rgba(0, 0, 0, 0.42),
+			0 0 32px rgba(var(--dynamic-accent, var(--accent)), 0.42);
+	}
+}
+
+@keyframes unisono-eq-bar {
+	0%,
+	100% {
+		transform: scaleY(0.28);
+	}
+	50% {
+		transform: scaleY(1);
+	}
+}
+
+@keyframes unisono-heart-pop {
+	0% {
+		transform: scale(1);
+	}
+	35% {
+		transform: scale(1.42);
+	}
+	65% {
+		transform: scale(0.88);
+	}
+	100% {
+		transform: scale(1);
+	}
+}
+
+@keyframes unisono-heart-ring {
+	0% {
+		opacity: 0.9;
+		transform: scale(0.5);
+	}
+	100% {
+		opacity: 0;
+		transform: scale(2.1);
+	}
+}
+
+@keyframes unisono-pet-note {
+	0% {
+		opacity: 0;
+		transform: translate(0, 4px) scale(0.75) rotate(-8deg);
+	}
+	25% {
+		opacity: 0.95;
+	}
+	100% {
+		opacity: 0;
+		transform: translate(8px, -22px) scale(1.08) rotate(12deg);
+	}
+}
+
+@keyframes unisono-pet-drop {
+	0% {
+		transform: scale(1.12, 0.84) translateY(3px);
+	}
+	45% {
+		transform: scale(0.92, 1.12) translateY(-6px);
+	}
+	75% {
+		transform: scale(1.04, 0.96) translateY(1px);
+	}
+	100% {
+		transform: scale(1, 1) translateY(0);
+	}
+}
+
+.unisono-page-enter {
+	animation: unisono-page-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.unisono-stagger-item {
+	animation: unisono-stagger-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.unisono-cover-enter {
+	animation: unisono-cover-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.unisono-hero-cover {
+	transition:
+		box-shadow 350ms ease,
+		transform 300ms ease;
+}
+
+.unisono-hero-cover.is-playing {
+	animation: unisono-cover-glow 3.4s ease-in-out infinite;
+}
+
+.unisono-eq {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 2px;
+	height: 14px;
+}
+
+.unisono-eq span {
+	width: 2.5px;
+	height: 100%;
+	border-radius: 9999px;
+	background: rgb(var(--accent));
+	transform-origin: bottom;
+	animation: unisono-eq-bar 0.85s ease-in-out infinite;
+}
+
+.unisono-eq span:nth-child(2) {
+	animation-delay: -0.35s;
+	animation-duration: 0.68s;
+}
+
+.unisono-eq span:nth-child(3) {
+	animation-delay: -0.6s;
+	animation-duration: 0.95s;
+}
+
+.unisono-eq.is-paused span {
+	animation-play-state: paused;
+	transform: scaleY(0.32);
+	opacity: 0.7;
+}
+
+.unisono-heart-pop {
+	animation: unisono-heart-pop 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.unisono-heart-ring {
+	position: absolute;
+	inset: 2px;
+	border-radius: 9999px;
+	border: 2px solid rgb(var(--accent));
+	pointer-events: none;
+	animation: unisono-heart-ring 460ms ease-out forwards;
+}
+
+.unisono-card-lift {
+	transition:
+		transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+		border-color 180ms ease,
+		background-color 180ms ease;
+}
+
+.unisono-card-lift:hover {
+	transform: translateY(-2px);
+	border-color: rgba(var(--accent), 0.38);
+}
+
+.unisono-card-lift:active {
+	transform: translateY(0) scale(0.99);
+}
+
+.unisono-player-bar button:active:not(:disabled) {
+	transform: scale(0.92);
+}
+
+.unisono-pet-note {
+	position: absolute;
+	pointer-events: none;
+	font-size: 12px;
+	line-height: 1;
+	color: rgb(var(--accent));
+	text-shadow: 0 0 8px rgba(var(--accent), 0.7);
+	animation: unisono-pet-note 1.9s ease-out infinite;
+}
+
+.unisono-pet-drop {
+	animation: unisono-pet-drop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.unisono-page-enter,
+	.unisono-stagger-item,
+	.unisono-cover-enter,
+	.unisono-hero-cover.is-playing,
+	.unisono-eq span,
+	.unisono-heart-pop,
+	.unisono-heart-ring,
+	.unisono-pet-note,
+	.unisono-pet-drop {
+		animation: none !important;
+	}
+}
+
+/* UNISONO_FOCUS_ANIMATIONS */
+@keyframes unisono-focus-in {
+	from {
+		opacity: 0;
+		transform: scale(0.965) translateY(14px);
+	}
+	to {
+		opacity: 1;
+		transform: scale(1) translateY(0);
+	}
+}
+
+@keyframes unisono-focus-out {
+	from {
+		opacity: 1;
+		transform: scale(1) translateY(0);
+	}
+	to {
+		opacity: 0;
+		transform: scale(0.97) translateY(12px);
+	}
+}
+
+@keyframes unisono-focus-stage-up {
+	from {
+		opacity: 0;
+		transform: translateY(18px) scale(0.97);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+@keyframes unisono-focus-hud-in {
+	from {
+		opacity: 0;
+		transform: translateY(-14px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes unisono-focus-dock-in {
+	from {
+		opacity: 0;
+		transform: translateY(20px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes unisono-focus-bg-breathe {
+	0%,
+	100% {
+		transform: scale(1.2) translateZ(0);
+		opacity: 0.88;
+	}
+	50% {
+		transform: scale(1.34) translateZ(0);
+		opacity: 1;
+	}
+}
+
+@keyframes unisono-focus-glow {
+	0%,
+	100% {
+		opacity: 0.38;
+		transform: translateY(12px) scale(0.94);
+	}
+	50% {
+		opacity: 0.82;
+		transform: translateY(16px) scale(1.08);
+	}
+}
+
+[data-focus-mode='true'] {
+	animation: unisono-focus-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	will-change: transform, opacity;
+}
+
+[data-focus-mode='true'].unisono-focus-out {
+	animation: unisono-focus-out 220ms cubic-bezier(0.4, 0, 1, 1) forwards;
+	pointer-events: none;
+}
+
+.unisono-focus-stage-1 {
+	animation: unisono-focus-stage-up 460ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+}
+
+.unisono-focus-stage-2 {
+	animation: unisono-focus-stage-up 480ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+.unisono-focus-hud-in {
+	animation: unisono-focus-hud-in 380ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.unisono-focus-dock-in {
+	animation: unisono-focus-dock-in 420ms cubic-bezier(0.22, 1, 0.36, 1) 160ms both;
+}
+
+[data-focus-mode='true'] button {
+	transition:
+		transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+		background-color 180ms ease,
+		color 180ms ease,
+		opacity 180ms ease;
+}
+
+[data-focus-mode='true'] button:active:not(:disabled) {
+	transform: scale(0.92);
+}
+
+.unisono-focus-bg-base {
+	transform: scale(1.2) translateZ(0);
+}
+
+.unisono-focus-bg-breathe {
+	animation: unisono-focus-bg-breathe 9s ease-in-out infinite;
+	will-change: transform, opacity;
+}
+
+.unisono-focus-glow {
+	animation: unisono-focus-glow 4.2s ease-in-out infinite;
+	will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-focus-mode='true'],
+	[data-focus-mode='true'].unisono-focus-out,
+	.unisono-focus-stage-1,
+	.unisono-focus-stage-2,
+	.unisono-focus-hud-in,
+	.unisono-focus-dock-in,
+	.unisono-focus-bg-breathe,
+	.unisono-focus-glow {
+		animation: none !important;
+	}
+}
+
+.unisono-focus-drag {
+	-webkit-app-region: drag;
+}
+
+/* __UNISONO_THEMES_V4_START__ */
+/* =========================================================
+   BASE LAYOUT ENGINE (0 конфликтов, чистая геометрия)
+   ========================================================= */
+.unisono-shell,
+.unisono-layout,
+.unisono-workspace,
+.unisono-main,
+.unisono-right-panel {
+	min-width: 0;
+	min-height: 0;
+}
+
+.unisono-sidebar,
+.unisono-main,
+.unisono-right-panel {
+	overflow: hidden;
+	transition:
+		border-radius 220ms ease,
+		background-color 220ms ease,
+		border-color 220ms ease,
+		margin 220ms ease;
+}
+
+.unisono-right-panel[data-collapsed='true'] {
+	margin: 0 !important;
+	padding: 0 !important;
+	border-width: 0 !important;
+	box-shadow: none !important;
+}
+
+/* Гарантируем видимость и центровку иконок в свёрнутом сайдбаре во всех 4 темах */
+.unisono-sidebar[data-collapsed='true'] .unisono-nav-item {
+	margin-left: auto !important;
+	margin-right: auto !important;
+	padding: 0 !important;
+	width: 42px !important;
+	height: 42px !important;
+	justify-content: center !important;
+}
+
+.unisono-sidebar[data-collapsed='true'] .unisono-nav-item::before,
+.unisono-sidebar[data-collapsed='true'] .unisono-nav-item::after {
+	display: none !important;
+}
+
+/* NyanCat Special Rainbow Progress */
+html[data-skin='cat-nyancat'] .unisono-progress-fill {
+	background-color: transparent !important;
+	background-image: linear-gradient(
+		90deg,
+		#ff0000 0%,
+		#ff9a00 18%,
+		#d0de21 36%,
+		#4fdc4a 54%,
+		#2fc9e2 72%,
+		#5f15f2 88%,
+		#fb07d9 100%
+	) !important;
+}
+
+/* =========================================================
+   1. FLUENT 2 (Windows 11 Mica / Acrylic)
+   ========================================================= */
+html[data-layout='fluent'] .unisono-shell {
+	background:
+		radial-gradient(circle at 12% 0%, rgba(var(--accent), 0.1), transparent 46%),
+		rgb(var(--background)) !important;
+}
+
+html[data-layout='fluent'] .unisono-header {
+	height: 40px;
+	background: transparent !important;
+	border-bottom: 1px solid rgba(var(--border), 0.35) !important;
+	backdrop-filter: none !important;
+}
+
+html[data-layout='fluent'] .unisono-workspace {
+	padding: 0 8px 0 0;
+	gap: 0;
+}
+
+html[data-layout='fluent'] .unisono-sidebar {
+	border-radius: 0;
+	background: transparent !important;
+	border: none !important;
+	box-shadow: none !important;
+}
+
+html[data-layout='fluent'] .unisono-main {
+	margin: 6px 0 0 0;
+	border-radius: 12px 12px 0 0;
+	background: rgba(var(--card), 0.78) !important;
+	border: 1px solid rgba(var(--border), 0.5) !important;
+	border-bottom: none !important;
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
+}
+
+html[data-layout='fluent'] .unisono-right-panel {
+	margin: 6px 0 0 8px;
+	border-radius: 12px 12px 0 0;
+	background: rgba(var(--card), 0.65) !important;
+	border: 1px solid rgba(var(--border), 0.45) !important;
+	border-bottom: none !important;
+}
+
+html[data-layout='fluent'] .unisono-nav-item {
+	position: relative;
+	border-radius: 8px;
+}
+
+html[data-layout='fluent'] .unisono-nav-item[aria-current='page'] {
+	background: rgba(var(--foreground), 0.08) !important;
+	color: rgb(var(--foreground)) !important;
+}
+
+html[data-layout='fluent'] .unisono-nav-item[aria-current='page']::before {
+	content: '';
+	position: absolute;
+	left: 2px;
+	top: 22%;
+	bottom: 22%;
+	width: 3px;
+	border-radius: 9999px;
+	background: rgb(var(--accent));
+	box-shadow: 0 0 8px rgba(var(--accent), 0.65);
+}
+
+html[data-layout='fluent'] .unisono-player-bar {
+	width: 100%;
+	margin: 0;
+	border-radius: 0;
+	background: rgba(var(--card), 0.94) !important;
+	border-top: 1px solid rgba(var(--border), 0.55) !important;
+	border-left: none !important;
+	border-right: none !important;
+	border-bottom: none !important;
+}
+
+html[data-layout='fluent'] .unisono-play-btn {
+	border-radius: 10px;
+}
+
+/* =========================================================
+   2. BENTO MODULAR (Structured Acrylic Tiles)
+   ========================================================= */
+html[data-layout='bento'] .unisono-shell {
+	background: #08090d !important;
+}
+
+html[data-skin-tone='light'][data-layout='bento'] .unisono-shell {
+	background: rgb(var(--background)) !important;
+}
+
+html[data-layout='bento'] .unisono-header {
+	width: auto;
+	height: 38px;
+	margin: 10px 10px 0 10px;
+	border-radius: 14px;
+	background: rgba(var(--card), 0.88) !important;
+	border: 1px solid rgba(var(--foreground), 0.09) !important;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+html[data-layout='bento'] .unisono-workspace {
+	padding: 10px;
+	gap: 10px;
+}
+
+html[data-layout='bento'] .unisono-sidebar,
+html[data-layout='bento'] .unisono-main,
+html[data-layout='bento'] .unisono-right-panel {
+	border-radius: 18px;
+	background: rgba(var(--card), 0.86) !important;
+	border: 1px solid rgba(var(--foreground), 0.09) !important;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+html[data-layout='bento'] .unisono-nav-item {
+	position: relative;
+	border-radius: 11px;
+	border: 1px solid transparent;
+}
+
+html[data-layout='bento'] .unisono-nav-item[aria-current='page'] {
+	background: rgba(var(--accent), 0.14) !important;
+	border-color: rgba(var(--accent), 0.42) !important;
+	color: rgb(var(--foreground)) !important;
+}
+
+html[data-layout='bento'] .unisono-nav-item[aria-current='page']::after {
+	content: '';
+	position: absolute;
+	right: 10px;
+	top: 50%;
+	width: 6px;
+	height: 6px;
+	border-radius: 9999px;
+	transform: translateY(-50%);
+	background: rgb(var(--accent));
+	box-shadow: 0 0 8px rgba(var(--accent), 0.7);
+}
+
+html[data-layout='bento'] .unisono-player-bar {
+	width: auto !important;
+	margin: 10px 10px 0 10px;
+	border-radius: 18px;
+	background: rgba(var(--card), 0.92) !important;
+	border: 1px solid rgba(var(--foreground), 0.1) !important;
+	box-shadow:
+		0 8px 24px rgba(0, 0, 0, 0.35),
+		inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+html[data-layout='bento'] .unisono-play-btn {
+	border-radius: 12px;
+}
+
+/* =========================================================
+   3. MODERN NEO-GLASS / SOFT NEON
+   ========================================================= */
+html[data-layout='neoglass'] .unisono-shell {
+	background:
+		radial-gradient(circle at 12% 10%, rgba(var(--accent), 0.24), transparent 42%),
+		radial-gradient(circle at 88% 85%, rgba(236, 72, 153, 0.18), transparent 45%),
+		radial-gradient(circle at 80% 12%, rgba(56, 189, 248, 0.14), transparent 38%),
+		rgb(var(--background)) !important;
+}
+
+html[data-layout='neoglass'] .unisono-header {
+	height: 40px;
+	background: rgba(var(--card), 0.42) !important;
+	backdrop-filter: blur(22px) saturate(145%);
+	border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+html[data-layout='neoglass'] .unisono-workspace {
+	padding: 12px 14px 8px 14px;
+	gap: 12px;
+}
+
+html[data-layout='neoglass'] .unisono-sidebar,
+html[data-layout='neoglass'] .unisono-right-panel {
+	border-radius: 22px;
+	background: rgba(var(--card), 0.44) !important;
+	backdrop-filter: blur(24px) saturate(150%);
+	border: 1px solid rgba(255, 255, 255, 0.13) !important;
+	box-shadow:
+		0 12px 32px rgba(0, 0, 0, 0.28),
+		inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+html[data-layout='neoglass'] .unisono-main {
+	border-radius: 22px;
+	background: rgba(var(--card), 0.36) !important;
+	backdrop-filter: blur(20px) saturate(140%);
+	border: 1px solid rgba(255, 255, 255, 0.11) !important;
+	box-shadow:
+		0 12px 32px rgba(0, 0, 0, 0.24),
+		inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+html[data-layout='neoglass'] .unisono-nav-item {
+	border-radius: 9999px;
+}
+
+html[data-layout='neoglass'] .unisono-nav-item[aria-current='page'] {
+	background: linear-gradient(
+		90deg,
+		rgba(var(--accent), 0.88) 0%,
+		rgba(236, 72, 153, 0.72) 100%
+	) !important;
+	color: #ffffff !important;
+	box-shadow:
+		0 4px 18px rgba(var(--accent), 0.45),
+		inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+html[data-layout='neoglass'] .unisono-player-bar {
+	width: auto !important;
+	margin: 4px 14px 12px 14px;
+	border-radius: 26px;
+	background: rgba(var(--card), 0.56) !important;
+	backdrop-filter: blur(28px) saturate(165%);
+	border: 1px solid rgba(255, 255, 255, 0.18) !important;
+	box-shadow:
+		0 16px 40px rgba(0, 0, 0, 0.42),
+		0 0 28px rgba(var(--accent), 0.18),
+		inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+html[data-layout='neoglass'] .unisono-play-btn {
+	border-radius: 9999px;
+	background: linear-gradient(135deg, rgb(var(--accent)), #ec4899) !important;
+	color: #ffffff !important;
+	box-shadow: 0 0 18px rgba(var(--accent), 0.55);
+}
+
+html[data-layout='neoglass'] .unisono-progress-fill {
+	background: linear-gradient(90deg, #38bdf8, rgb(var(--accent)), #f472b6) !important;
+	box-shadow: 0 0 10px rgba(var(--accent), 0.55);
+}
+
+/* =========================================================
+   4. DYNAMIC ISLAND (Парящий плеер-остров поверх контента)
+   ========================================================= */
+html[data-layout='island'] .unisono-shell {
+	background:
+		radial-gradient(circle at 50% 100%, rgba(var(--accent), 0.2), transparent 48%),
+		radial-gradient(circle at 15% 10%, rgba(var(--accent), 0.12), transparent 40%),
+		rgb(var(--background)) !important;
+}
+
+html[data-layout='island'] .unisono-header {
+	height: 38px;
+	background: transparent !important;
+	border-bottom: none !important;
+	backdrop-filter: none !important;
+}
+
+html[data-layout='island'] .unisono-workspace {
+	padding: 6px 14px 14px 14px;
+	gap: 12px;
+}
+
+html[data-layout='island'] .unisono-sidebar,
+html[data-layout='island'] .unisono-right-panel {
+	border-radius: 24px;
+	background: rgba(var(--skin-sidebar), 0.68) !important;
+	backdrop-filter: blur(22px) saturate(1.3);
+	border: 1px solid rgba(var(--border), 0.45) !important;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.26);
+	padding-bottom: 84px;
+}
+
+html[data-layout='island'] .unisono-main {
+	border-radius: 24px;
+	background: rgba(var(--card), 0.48) !important;
+	backdrop-filter: blur(14px);
+	border: 1px solid rgba(var(--border), 0.35) !important;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+}
+
+html[data-layout='island'] .unisono-main .overflow-y-auto {
+	padding-bottom: 108px !important;
+}
+
+html[data-layout='island'] .unisono-nav-item {
+	border-radius: 9999px;
+}
+
+html[data-layout='island'] .unisono-nav-item[aria-current='page'] {
+	background: rgba(var(--accent), 0.22) !important;
+	border: 1px solid rgba(var(--accent), 0.52);
+	color: rgb(var(--foreground)) !important;
+	box-shadow: 0 0 16px rgba(var(--accent), 0.22);
+}
+
+html[data-layout='island'] .unisono-player-bar {
+	position: fixed !important;
+	left: 50% !important;
+	bottom: 16px !important;
+	transform: translateX(-50%) !important;
+	width: min(880px, calc(100vw - 44px)) !important;
+	height: 70px !important;
+	margin: 0 !important;
+	z-index: 35 !important;
+	border-radius: 9999px !important;
+	background: rgba(var(--skin-player), 0.86) !important;
+	backdrop-filter: blur(28px) saturate(160%);
+	border: 1px solid rgba(var(--accent), 0.42) !important;
+	box-shadow:
+		0 20px 48px rgba(0, 0, 0, 0.55),
+		0 0 26px rgba(var(--accent), 0.2),
+		inset 0 1px 0 rgba(255, 255, 255, 0.16);
+	padding-left: 20px !important;
+	padding-right: 20px !important;
+}
+
+html[data-layout='island'] .unisono-play-btn {
+	border-radius: 9999px;
+	box-shadow: 0 0 16px rgba(var(--accent), 0.5);
+}
+/* __UNISONO_THEMES_V4_END__ */
+
+/* === AMBIENT BORDER GLOW === */
+.unisono-border-glow::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	z-index: 45;
+	box-shadow:
+		inset 0 0 0 1.5px rgb(var(--accent) / 0.65),
+		inset 0 0 22px rgb(var(--accent) / 0.22);
+	animation: unisono-glow-pulse 3.2s ease-in-out infinite;
+}
+@keyframes unisono-glow-pulse {
+	0%,
+	100% {
+		opacity: 0.72;
+	}
+	50% {
+		opacity: 1;
+	}
+}
+
+/* === FILM GRAIN OVERLAY === */
+.unisono-film-grain {
+	background-image:
+		radial-gradient(rgba(255, 255, 255, 0.22) 1px, transparent 0),
+		radial-gradient(rgba(0, 0, 0, 0.28) 1px, transparent 0);
+	background-size:
+		4px 4px,
+		5px 5px;
+	background-position:
+		0 0,
+		2px 2px;
+	mix-blend-mode: overlay;
+}
+
+/* === STARTUP ANIMATIONS === */
+.unisono-splash {
+	position: fixed !important;
+	inset: 0 !important;
+	z-index: 9999 !important;
+	pointer-events: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.unisono-splash.is-enter {
+	background: color-mix(in srgb, rgb(var(--background)) 92%, transparent);
+	animation: unisono-splash-fade-in 0.76s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.unisono-splash.is-exit {
+	background: color-mix(in srgb, rgb(var(--background)) 90%, transparent);
+	animation: unisono-splash-fade-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash--cover-bloom.is-enter {
+	background: transparent;
+	animation: none;
+}
+.unisono-splash--cover-bloom.is-exit {
+	background: transparent;
+	animation: none;
+}
+
+@keyframes unisono-splash-fade-in {
+	0% {
+		opacity: 1;
+	}
+	62% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-splash-fade-out {
+	0% {
+		opacity: 0;
+	}
+	35% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 1;
+	}
+}
+
+/* 1. Acoustic Unfold (Акустический импульс) */
+.unisono-splash-acoustic-wrap {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.unisono-splash-acoustic-curtain {
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 50%;
+	background: rgb(var(--background));
+}
+.unisono-splash-acoustic-curtain.top {
+	top: 0;
+}
+.unisono-splash-acoustic-curtain.bottom {
+	bottom: 0;
+}
+
+.unisono-splash.is-enter .unisono-splash-acoustic-curtain.top {
+	animation: unisono-curtain-open-top 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+.unisono-splash.is-enter .unisono-splash-acoustic-curtain.bottom {
+	animation: unisono-curtain-open-bottom 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+.unisono-splash.is-exit .unisono-splash-acoustic-curtain.top {
+	animation: unisono-curtain-close-top 0.28s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+.unisono-splash.is-exit .unisono-splash-acoustic-curtain.bottom {
+	animation: unisono-curtain-close-bottom 0.28s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.unisono-splash-acoustic-line {
+	position: relative;
+	z-index: 2;
+	width: 100%;
+	height: 2px;
+	background: rgb(var(--accent));
+	box-shadow:
+		0 0 24px rgb(var(--accent)),
+		0 0 56px color-mix(in srgb, rgb(var(--accent)) 65%, transparent);
+}
+.unisono-splash.is-enter .unisono-splash-acoustic-line {
+	animation: unisono-acoustic-enter 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.unisono-splash.is-exit .unisono-splash-acoustic-line {
+	animation: unisono-acoustic-exit 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes unisono-curtain-open-top {
+	0% {
+		transform: translateY(0);
+	}
+	100% {
+		transform: translateY(-100%);
+	}
+}
+@keyframes unisono-curtain-open-bottom {
+	0% {
+		transform: translateY(0);
+	}
+	100% {
+		transform: translateY(100%);
+	}
+}
+@keyframes unisono-curtain-close-top {
+	0% {
+		transform: translateY(-100%);
+	}
+	100% {
+		transform: translateY(0);
+	}
+}
+@keyframes unisono-curtain-close-bottom {
+	0% {
+		transform: translateY(100%);
+	}
+	100% {
+		transform: translateY(0);
+	}
+}
+
+@keyframes unisono-acoustic-enter {
+	0% {
+		transform: scaleX(0.06) scaleY(1);
+		opacity: 1;
+	}
+	38% {
+		transform: scaleX(1) scaleY(2.2);
+		opacity: 1;
+	}
+	100% {
+		transform: scaleX(1) scaleY(0.2);
+		opacity: 0;
+	}
+}
+@keyframes unisono-acoustic-exit {
+	0% {
+		transform: scaleX(1) scaleY(0.5);
+		opacity: 0;
+	}
+	45% {
+		transform: scaleX(1) scaleY(2.4);
+		opacity: 1;
+	}
+	100% {
+		transform: scaleX(0.02) scaleY(1);
+		opacity: 1;
+	}
+}
+
+/* 2. Bento Snap — анимируем реальные панели приложения (без фейкового скелета) */
+html[data-unisono-anim='bento-enter'] .unisono-header {
+	animation: unisono-real-bento-top 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html[data-unisono-anim='bento-enter'] .unisono-sidebar {
+	animation: unisono-real-bento-left 0.58s cubic-bezier(0.22, 1, 0.36, 1) 0.04s both;
+}
+html[data-unisono-anim='bento-enter'] .unisono-main {
+	animation: unisono-real-bento-center 0.62s cubic-bezier(0.22, 1, 0.36, 1) 0.06s both;
+}
+html[data-unisono-anim='bento-enter'] .unisono-right-panel {
+	animation: unisono-real-bento-right 0.58s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both;
+}
+html[data-unisono-anim='bento-enter'] .unisono-player-bar {
+	animation: unisono-real-bento-bottom 0.58s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+html[data-unisono-anim='bento-exit'] .unisono-header {
+	animation: unisono-real-bento-top-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+html[data-unisono-anim='bento-exit'] .unisono-sidebar {
+	animation: unisono-real-bento-left-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+html[data-unisono-anim='bento-exit'] .unisono-main {
+	animation: unisono-real-bento-center-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+html[data-unisono-anim='bento-exit'] .unisono-right-panel {
+	animation: unisono-real-bento-right-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+html[data-unisono-anim='bento-exit'] .unisono-player-bar {
+	animation: unisono-real-bento-bottom-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes unisono-real-bento-top {
+	0% {
+		transform: translateY(-28px);
+		opacity: 0;
+	}
+	100% {
+		transform: translateY(0);
+		opacity: 1;
+	}
+}
+@keyframes unisono-real-bento-left {
+	0% {
+		transform: translateX(-56px) scale(0.96);
+		opacity: 0;
+	}
+	100% {
+		transform: translateX(0) scale(1);
+		opacity: 1;
+	}
+}
+@keyframes unisono-real-bento-center {
+	0% {
+		transform: translateY(24px) scale(0.965);
+		opacity: 0;
+	}
+	100% {
+		transform: translateY(0) scale(1);
+		opacity: 1;
+	}
+}
+@keyframes unisono-real-bento-right {
+	0% {
+		transform: translateX(56px) scale(0.96);
+		opacity: 0;
+	}
+	100% {
+		transform: translateX(0) scale(1);
+		opacity: 1;
+	}
+}
+@keyframes unisono-real-bento-bottom {
+	0% {
+		transform: translateY(48px) scale(0.96);
+		opacity: 0;
+	}
+	100% {
+		transform: translateY(0) scale(1);
+		opacity: 1;
+	}
+}
+
+@keyframes unisono-real-bento-top-out {
+	0% {
+		transform: translateY(0);
+		opacity: 1;
+	}
+	100% {
+		transform: translateY(-24px);
+		opacity: 0;
+	}
+}
+@keyframes unisono-real-bento-left-out {
+	0% {
+		transform: translateX(0) scale(1);
+		opacity: 1;
+	}
+	100% {
+		transform: translateX(-48px) scale(0.96);
+		opacity: 0;
+	}
+}
+@keyframes unisono-real-bento-center-out {
+	0% {
+		transform: translateY(0) scale(1);
+		opacity: 1;
+	}
+	100% {
+		transform: translateY(18px) scale(0.96);
+		opacity: 0;
+	}
+}
+@keyframes unisono-real-bento-right-out {
+	0% {
+		transform: translateX(0) scale(1);
+		opacity: 1;
+	}
+	100% {
+		transform: translateX(48px) scale(0.96);
+		opacity: 0;
+	}
+}
+@keyframes unisono-real-bento-bottom-out {
+	0% {
+		transform: translateY(0) scale(1);
+		opacity: 1;
+	}
+	100% {
+		transform: translateY(40px) scale(0.96);
+		opacity: 0;
+	}
+}
+
+/* 3. Cover Bloom (Плотный блюр + вылет обложки на камеру) */
+.unisono-bloom-stage {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.unisono-bloom-backdrop {
+	position: absolute;
+	inset: -48px;
+	background-size: cover;
+	background-position: center;
+	filter: blur(42px) saturate(1.45) brightness(0.42);
+	transform: scale(1.08);
+	will-change: opacity, transform;
+}
+
+.unisono-bloom-scrim {
+	position: absolute;
+	inset: 0;
+	background: color-mix(in srgb, rgb(var(--background)) 82%, transparent);
+	backdrop-filter: blur(28px);
+	-webkit-backdrop-filter: blur(28px);
+	will-change: opacity;
+}
+
+.unisono-bloom-ring {
+	position: absolute;
+	z-index: 2;
+	width: 200px;
+	height: 200px;
+	border-radius: 36px;
+	border: 2px solid color-mix(in srgb, rgb(var(--accent)) 90%, white);
+	box-shadow:
+		0 0 42px color-mix(in srgb, rgb(var(--accent)) 80%, transparent),
+		inset 0 0 28px color-mix(in srgb, rgb(var(--accent)) 45%, transparent);
+	will-change: transform, opacity;
+}
+
+.unisono-bloom-card {
+	position: relative;
+	z-index: 3;
+	width: 196px;
+	height: 196px;
+	border-radius: 28px;
+	overflow: hidden;
+	border: 2px solid color-mix(in srgb, rgb(var(--accent)) 80%, white);
+	box-shadow:
+		0 24px 64px rgba(0, 0, 0, 0.7),
+		0 0 56px color-mix(in srgb, rgb(var(--accent)) 60%, transparent);
+	will-change: transform, opacity, filter;
+}
+
+.unisono-bloom-card-fallback {
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-weight: 800;
+	letter-spacing: 0.18em;
+	font-size: 15px;
+	background: linear-gradient(
+		135deg,
+		rgb(var(--accent)),
+		color-mix(in srgb, rgb(var(--card)) 80%, black)
+	);
+	color: rgb(var(--accent-foreground));
+}
+
+/* ENTER: держим интерфейс полностью скрытым за блюром, пока обложка не вылетит в лицо */
+.unisono-splash.is-enter .unisono-bloom-backdrop,
+.unisono-splash.is-enter .unisono-bloom-scrim {
+	animation: unisono-bloom-veil-in 0.76s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-bloom-card {
+	animation: unisono-bloom-card-burst-in 0.76s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-bloom-ring {
+	animation: unisono-bloom-shockwave-in 0.76s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* EXIT: быстро заблюриваем и втягиваем обложку обратно в центр */
+.unisono-splash.is-exit .unisono-bloom-backdrop,
+.unisono-splash.is-exit .unisono-bloom-scrim {
+	animation: unisono-bloom-veil-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-exit .unisono-bloom-card {
+	animation: unisono-bloom-card-burst-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-exit .unisono-bloom-ring {
+	animation: unisono-bloom-shockwave-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes unisono-bloom-veil-in {
+	0% {
+		opacity: 1;
+	}
+	56% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-bloom-card-burst-in {
+	0% {
+		transform: scale(0.42);
+		opacity: 0;
+		filter: blur(10px);
+	}
+	26% {
+		transform: scale(1.06);
+		opacity: 1;
+		filter: blur(0px);
+	}
+	44% {
+		transform: scale(0.95);
+		opacity: 1;
+		filter: blur(0px);
+	}
+	82% {
+		transform: scale(4.8);
+		opacity: 0.45;
+		filter: blur(14px);
+	}
+	100% {
+		transform: scale(7.5);
+		opacity: 0;
+		filter: blur(26px);
+	}
+}
+
+@keyframes unisono-bloom-shockwave-in {
+	0% {
+		transform: scale(0.5);
+		opacity: 0;
+		border-radius: 50%;
+	}
+	40% {
+		transform: scale(0.92);
+		opacity: 0;
+		border-radius: 32px;
+	}
+	52% {
+		transform: scale(1.25);
+		opacity: 0.95;
+		border-radius: 36px;
+	}
+	100% {
+		transform: scale(6.2);
+		opacity: 0;
+		border-radius: 50%;
+	}
+}
+
+@keyframes unisono-bloom-veil-out {
+	0% {
+		opacity: 0;
+	}
+	45% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 1;
+	}
+}
+
+@keyframes unisono-bloom-card-burst-out {
+	0% {
+		transform: scale(4.4);
+		opacity: 0;
+		filter: blur(18px);
+	}
+	55% {
+		transform: scale(1.02);
+		opacity: 1;
+		filter: blur(0px);
+	}
+	100% {
+		transform: scale(0.32);
+		opacity: 0;
+		filter: blur(8px);
+	}
+}
+
+@keyframes unisono-bloom-shockwave-out {
+	0% {
+		transform: scale(4);
+		opacity: 0;
+		border-radius: 50%;
+	}
+	48% {
+		transform: scale(1.05);
+		opacity: 0.85;
+		border-radius: 32px;
+	}
+	100% {
+		transform: scale(0.22);
+		opacity: 0;
+		border-radius: 50%;
+	}
+}
+
+/* 4. Spectrum Rise (Восход спектра — 24 стеклянные неоновые полосы с пиками и отражением) */
+.unisono-spectrum-stage {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: flex-end;
+	padding-bottom: 14vh;
+	overflow: hidden;
+}
+
+.unisono-spectrum-glow {
+	position: absolute;
+	left: 50%;
+	bottom: 8vh;
+	width: min(920px, 95vw);
+	height: 48vh;
+	transform: translateX(-50%);
+	background: radial-gradient(
+		ellipse at 50% 80%,
+		color-mix(in srgb, rgb(var(--accent)) 42%, transparent) 0%,
+		color-mix(in srgb, rgb(var(--accent)) 14%, transparent) 46%,
+		transparent 74%
+	);
+	filter: blur(26px);
+	pointer-events: none;
+}
+
+.unisono-spectrum-wordmark {
+	position: relative;
+	z-index: 3;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	margin-bottom: 4vh;
+	will-change: transform, opacity, filter;
+}
+
+.unisono-spectrum-title {
+	font-size: clamp(28px, 4.4vw, 48px);
+	font-weight: 900;
+	letter-spacing: 0.36em;
+	text-indent: 0.36em;
+	background: linear-gradient(
+		180deg,
+		#ffffff 0%,
+		color-mix(in srgb, rgb(var(--accent)) 65%, white) 65%,
+		rgb(var(--accent)) 100%
+	);
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent;
+	filter: drop-shadow(0 0 22px color-mix(in srgb, rgb(var(--accent)) 70%, transparent));
+}
+
+.unisono-spectrum-sub {
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.45em;
+	text-indent: 0.45em;
+	color: color-mix(in srgb, rgb(var(--foreground)) 65%, rgb(var(--accent)));
+}
+
+.unisono-splash-spectrum {
+	position: relative;
+	z-index: 2;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	gap: clamp(4px, 0.7vw, 9px);
+	height: 36vh;
+	width: min(860px, 88vw);
+}
+
+.unisono-splash-bar-col {
+	flex: 1;
+	height: 100%;
+	display: flex;
+	align-items: flex-end;
+	min-width: 6px;
+}
+
+.unisono-splash-bar-wrap {
+	position: relative;
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+}
+
+.unisono-splash-bar {
+	width: 100%;
+	height: 100%;
+	border-radius: 999px 999px 4px 4px;
+	background: linear-gradient(
+		to top,
+		color-mix(in srgb, rgb(var(--accent)) 18%, transparent) 0%,
+		color-mix(in srgb, rgb(var(--accent)) 72%, rgba(255, 255, 255, 0.14)) 62%,
+		color-mix(in srgb, rgb(var(--accent)) 92%, white) 100%
+	);
+	border: 1px solid color-mix(in srgb, rgb(var(--accent)) 55%, rgba(255, 255, 255, 0.35));
+	border-bottom: none;
+	box-shadow:
+		0 0 18px color-mix(in srgb, rgb(var(--accent)) 52%, transparent),
+		inset 0 2px 6px rgba(255, 255, 255, 0.45);
+	transform-origin: bottom center;
+	will-change: transform, opacity;
+}
+
+.unisono-splash-peak {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: -9px;
+	height: 4px;
+	border-radius: 999px;
+	background: color-mix(in srgb, rgb(var(--accent)) 45%, white);
+	box-shadow:
+		0 0 12px rgb(var(--accent)),
+		0 0 22px color-mix(in srgb, rgb(var(--accent)) 80%, white);
+	will-change: transform, opacity;
+}
+
+.unisono-spectrum-floor-line {
+	position: relative;
+	z-index: 2;
+	width: min(880px, 90vw);
+	height: 1.5px;
+	margin-top: 2px;
+	background: linear-gradient(
+		90deg,
+		transparent 0%,
+		color-mix(in srgb, rgb(var(--accent)) 75%, white) 50%,
+		transparent 100%
+	);
+	box-shadow: 0 0 16px color-mix(in srgb, rgb(var(--accent)) 75%, transparent);
+}
+
+.unisono-spectrum-reflection {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: flex-start;
+	justify-content: center;
+	gap: clamp(4px, 0.7vw, 9px);
+	height: 12vh;
+	width: min(860px, 88vw);
+	margin-top: 2px;
+	opacity: 0.34;
+	filter: blur(1.4px);
+	mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), transparent 95%);
+	-webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), transparent 95%);
+	pointer-events: none;
+}
+
+.unisono-spectrum-reflection .unisono-splash-bar-col {
+	align-items: flex-start;
+}
+
+.unisono-splash-bar--mirror {
+	border-radius: 4px 4px 999px 999px;
+	border-top: none;
+	transform-origin: top center;
+	background: linear-gradient(
+		to bottom,
+		color-mix(in srgb, rgb(var(--accent)) 82%, white) 0%,
+		color-mix(in srgb, rgb(var(--accent)) 28%, transparent) 65%,
+		transparent 100%
+	);
+	box-shadow: none;
+}
+
+.unisono-splash.is-enter .unisono-spectrum-wordmark {
+	animation: unisono-spectrum-wordmark-in 0.74s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-spectrum-wordmark {
+	animation: unisono-spectrum-wordmark-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-splash-bar {
+	animation: unisono-spectrum-in 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-splash-bar {
+	animation: unisono-spectrum-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-splash-peak {
+	animation: unisono-spectrum-peak-in 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-splash-peak {
+	animation: unisono-spectrum-peak-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes unisono-spectrum-wordmark-in {
+	0% {
+		opacity: 0;
+		transform: translateY(16px) scale(0.92);
+		filter: blur(8px);
+	}
+	28% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+		filter: blur(0);
+	}
+	70% {
+		opacity: 1;
+		transform: translateY(-2px) scale(1.02);
+		filter: blur(0);
+	}
+	100% {
+		opacity: 0;
+		transform: translateY(-16px) scale(1.08);
+		filter: blur(6px);
+	}
+}
+
+@keyframes unisono-spectrum-wordmark-out {
+	0% {
+		opacity: 0;
+		transform: translateY(-10px) scale(1.04);
+	}
+	45% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+	100% {
+		opacity: 0.9;
+		transform: translateY(10px) scale(0.94);
+	}
+}
+
+@keyframes unisono-spectrum-in {
+	0% {
+		transform: scaleY(0.05);
+		opacity: 0;
+	}
+	30% {
+		transform: scaleY(1.06);
+		opacity: 1;
+	}
+	58% {
+		transform: scaleY(0.86);
+		opacity: 0.96;
+	}
+	100% {
+		transform: scaleY(1.22);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-spectrum-out {
+	0% {
+		transform: scaleY(1.08);
+		opacity: 0;
+	}
+	35% {
+		transform: scaleY(0.92);
+		opacity: 0.95;
+	}
+	100% {
+		transform: scaleY(0.04);
+		opacity: 0.9;
+	}
+}
+
+@keyframes unisono-spectrum-peak-in {
+	0% {
+		transform: translateY(34px);
+		opacity: 0;
+	}
+	32% {
+		transform: translateY(-8px);
+		opacity: 1;
+	}
+	66% {
+		transform: translateY(-3px);
+		opacity: 0.95;
+	}
+	100% {
+		transform: translateY(-22px);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-spectrum-peak-out {
+	0% {
+		transform: translateY(-12px);
+		opacity: 0;
+	}
+	35% {
+		transform: translateY(0);
+		opacity: 1;
+	}
+	100% {
+		transform: translateY(28px);
+		opacity: 0.4;
+	}
+}
+
+/* 5. Vinyl Spin (Виниловый запуск — глянцевая пластинка с обложкой и световым рывком) */
+.unisono-splash--vinyl-spin.is-enter,
+.unisono-splash--vinyl-spin.is-exit {
+	background: transparent;
+	animation: none;
+}
+
+.unisono-vinyl-stage {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.unisono-vinyl-backdrop {
+	position: absolute;
+	inset: 0;
+	background: radial-gradient(
+		circle at 50% 50%,
+		color-mix(in srgb, rgb(var(--accent)) 22%, transparent) 0%,
+		color-mix(in srgb, rgb(var(--background)) 92%, black) 62%
+	);
+	backdrop-filter: blur(22px);
+	-webkit-backdrop-filter: blur(22px);
+	will-change: opacity;
+}
+
+.unisono-vinyl-flash {
+	position: absolute;
+	width: 260px;
+	height: 260px;
+	border-radius: 50%;
+	background: radial-gradient(
+		circle,
+		color-mix(in srgb, rgb(var(--accent)) 75%, white) 0%,
+		color-mix(in srgb, rgb(var(--accent)) 28%, transparent) 48%,
+		transparent 74%
+	);
+	pointer-events: none;
+	will-change: transform, opacity;
+}
+
+.unisono-vinyl-splash-disc {
+	position: relative;
+	z-index: 2;
+	width: 248px;
+	height: 248px;
+	border-radius: 50%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: radial-gradient(circle, #181820 0%, #0b0b10 48%, #151520 74%, #08080c 100%);
+	border: 2px solid color-mix(in srgb, rgb(var(--accent)) 65%, rgba(255, 255, 255, 0.25));
+	box-shadow:
+		0 24px 64px rgba(0, 0, 0, 0.78),
+		0 0 46px color-mix(in srgb, rgb(var(--accent)) 52%, transparent),
+		inset 0 0 24px rgba(255, 255, 255, 0.08);
+	will-change: transform, opacity, filter;
+}
+
+.unisono-vinyl-splash-grooves {
+	position: absolute;
+	inset: 8px;
+	border-radius: 50%;
+	background: repeating-radial-gradient(
+		circle,
+		color-mix(in srgb, rgb(var(--accent)) 24%, rgba(255, 255, 255, 0.09)) 0px,
+		color-mix(in srgb, rgb(var(--accent)) 24%, rgba(255, 255, 255, 0.09)) 1px,
+		transparent 2px,
+		transparent 6px
+	);
+}
+
+.unisono-vinyl-splash-sheen {
+	position: absolute;
+	inset: 0;
+	border-radius: 50%;
+	background: conic-gradient(
+		from 25deg,
+		transparent 0deg,
+		rgba(255, 255, 255, 0.22) 28deg,
+		transparent 65deg,
+		transparent 185deg,
+		color-mix(in srgb, rgb(var(--accent)) 35%, white) 215deg,
+		transparent 255deg
+	);
+	mix-blend-mode: screen;
+}
+
+.unisono-vinyl-splash-ring {
+	position: absolute;
+	inset: 28px;
+	border-radius: 50%;
+	border: 1px solid color-mix(in srgb, rgb(var(--accent)) 55%, transparent);
+	box-shadow: 0 0 18px color-mix(in srgb, rgb(var(--accent)) 45%, transparent);
+}
+
+.unisono-vinyl-splash-label {
+	position: relative;
+	z-index: 3;
+	width: 96px;
+	height: 96px;
+	border-radius: 50%;
+	overflow: hidden;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 2px solid color-mix(in srgb, rgb(var(--accent)) 85%, white);
+	background: linear-gradient(
+		135deg,
+		rgb(var(--accent)),
+		color-mix(in srgb, rgb(var(--card)) 75%, black)
+	);
+	box-shadow: 0 0 22px color-mix(in srgb, rgb(var(--accent)) 65%, transparent);
+}
+
+.unisono-vinyl-splash-brand {
+	font-size: 11px;
+	font-weight: 900;
+	letter-spacing: 0.18em;
+	text-indent: 0.18em;
+	color: rgb(var(--accent-foreground));
+}
+
+.unisono-vinyl-splash-spindle {
+	position: absolute;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: #0b0b10;
+	border: 2px solid rgba(255, 255, 255, 0.65);
+	box-shadow: inset 0 0 4px rgba(0, 0, 0, 0.9);
+}
+
+.unisono-splash.is-enter .unisono-vinyl-backdrop {
+	animation: unisono-bloom-veil-in 0.76s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-vinyl-backdrop {
+	animation: unisono-bloom-veil-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-vinyl-splash-disc {
+	animation: unisono-vinyl-splash-in 0.76s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+.unisono-splash.is-exit .unisono-vinyl-splash-disc {
+	animation: unisono-vinyl-splash-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-vinyl-flash {
+	animation: unisono-vinyl-flash-in 0.76s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.unisono-splash.is-exit .unisono-vinyl-flash {
+	animation: unisono-vinyl-flash-out 0.3s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes unisono-vinyl-splash-in {
+	0% {
+		transform: scale(0.35) rotate(-180deg);
+		opacity: 0;
+		filter: blur(8px);
+	}
+	30% {
+		transform: scale(1.04) rotate(25deg);
+		opacity: 1;
+		filter: blur(0);
+	}
+	54% {
+		transform: scale(0.96) rotate(175deg);
+		opacity: 1;
+		filter: blur(0);
+	}
+	100% {
+		transform: scale(3.8) rotate(360deg);
+		opacity: 0;
+		filter: blur(18px);
+	}
+}
+
+@keyframes unisono-vinyl-splash-out {
+	0% {
+		transform: scale(2.8) rotate(180deg);
+		opacity: 0;
+		filter: blur(12px);
+	}
+	52% {
+		transform: scale(1.02) rotate(20deg);
+		opacity: 1;
+		filter: blur(0);
+	}
+	100% {
+		transform: scale(0.28) rotate(-120deg);
+		opacity: 0;
+		filter: blur(6px);
+	}
+}
+
+@keyframes unisono-vinyl-flash-in {
+	0% {
+		transform: scale(0.4);
+		opacity: 0;
+	}
+	45% {
+		transform: scale(1.1);
+		opacity: 0.5;
+	}
+	72% {
+		transform: scale(2.8);
+		opacity: 0.75;
+	}
+	100% {
+		transform: scale(5.4);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-vinyl-flash-out {
+	0% {
+		transform: scale(3.2);
+		opacity: 0;
+	}
+	50% {
+		transform: scale(1.1);
+		opacity: 0.65;
+	}
+	100% {
+		transform: scale(0.25);
+		opacity: 0;
+	}
+}
+
+/* 6. Cyber Scan (Неоновый скан — голографическая сетка, лазер и глитч-лого UNISONO) */
+.unisono-cyber-stage {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.unisono-cyber-grid {
+	position: absolute;
+	inset: -24px;
+	background-image:
+		linear-gradient(
+			to right,
+			color-mix(in srgb, rgb(var(--accent)) 22%, transparent) 1px,
+			transparent 1px
+		),
+		linear-gradient(
+			to bottom,
+			color-mix(in srgb, rgb(var(--accent)) 22%, transparent) 1px,
+			transparent 1px
+		);
+	background-size: 42px 42px;
+	mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.95) 20%, transparent 82%);
+	-webkit-mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.95) 20%, transparent 82%);
+	will-change: transform, opacity;
+}
+
+.unisono-cyber-vignette {
+	position: absolute;
+	inset: 0;
+	background: radial-gradient(
+		circle at 50% 50%,
+		transparent 18%,
+		color-mix(in srgb, rgb(var(--background)) 90%, black) 88%
+	);
+}
+
+.unisono-cyber-beam {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	height: 3px;
+	z-index: 4;
+	background: color-mix(in srgb, rgb(var(--accent)) 55%, white);
+	box-shadow:
+		0 0 18px rgb(var(--accent)),
+		0 0 46px color-mix(in srgb, rgb(var(--accent)) 85%, transparent),
+		0 -24px 48px color-mix(in srgb, rgb(var(--accent)) 45%, transparent);
+	will-change: transform, opacity;
+}
+
+.unisono-cyber-center {
+	position: relative;
+	z-index: 3;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
+}
+
+.unisono-cyber-wordmark {
+	position: relative;
+	font-size: clamp(34px, 5.6vw, 62px);
+	font-weight: 900;
+	letter-spacing: 0.32em;
+	text-indent: 0.32em;
+	color: #ffffff;
+	text-shadow:
+		0 0 22px color-mix(in srgb, rgb(var(--accent)) 85%, transparent),
+		0 0 48px color-mix(in srgb, rgb(var(--accent)) 55%, transparent);
+	will-change: transform, opacity, clip-path;
+}
+
+.unisono-cyber-wordmark::before,
+.unisono-cyber-wordmark::after {
+	content: attr(data-text);
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.unisono-cyber-wordmark::before {
+	color: #22d3ee;
+	opacity: 0.65;
+	transform: translate(-3px, -1px);
+	clip-path: inset(0 0 56% 0);
+}
+
+.unisono-cyber-wordmark::after {
+	color: #f43f5e;
+	opacity: 0.6;
+	transform: translate(3px, 1px);
+	clip-path: inset(54% 0 0 0);
+}
+
+.unisono-cyber-scanbar {
+	width: 190px;
+	height: 3px;
+	border-radius: 999px;
+	background: color-mix(in srgb, rgb(var(--accent)) 22%, transparent);
+	overflow: hidden;
+}
+
+.unisono-cyber-scanbar-fill {
+	display: block;
+	width: 100%;
+	height: 100%;
+	background: linear-gradient(90deg, transparent, rgb(var(--accent)), #ffffff);
+	transform-origin: left center;
+}
+
+.unisono-splash.is-enter .unisono-cyber-grid {
+	animation: unisono-cyber-grid-in 0.76s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-cyber-grid {
+	animation: unisono-cyber-grid-out 0.3s ease-in both;
+}
+
+.unisono-splash.is-enter .unisono-cyber-beam {
+	animation: unisono-cyber-beam-in 0.72s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.unisono-splash.is-exit .unisono-cyber-beam {
+	animation: unisono-cyber-beam-out 0.28s ease-in both;
+}
+
+.unisono-splash.is-enter .unisono-cyber-wordmark {
+	animation: unisono-cyber-word-in 0.76s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-cyber-wordmark {
+	animation: unisono-cyber-word-out 0.28s ease-in both;
+}
+
+.unisono-splash.is-enter .unisono-cyber-scanbar-fill {
+	animation: unisono-cyber-bar-in 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-cyber-scanbar-fill {
+	animation: unisono-cyber-bar-out 0.28s ease-in both;
+}
+
+@keyframes unisono-cyber-grid-in {
+	0% {
+		transform: scale(1.16);
+		opacity: 0;
+	}
+	35% {
+		transform: scale(1);
+		opacity: 0.9;
+	}
+	100% {
+		transform: scale(0.94);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-cyber-grid-out {
+	0% {
+		transform: scale(0.96);
+		opacity: 0;
+	}
+	50% {
+		transform: scale(1.04);
+		opacity: 0.85;
+	}
+	100% {
+		transform: scale(1.12);
+		opacity: 0.6;
+	}
+}
+
+@keyframes unisono-cyber-beam-in {
+	0% {
+		transform: translateY(-4vh);
+		opacity: 0;
+	}
+	12% {
+		opacity: 1;
+	}
+	82% {
+		transform: translateY(102vh);
+		opacity: 0.95;
+	}
+	100% {
+		transform: translateY(108vh);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-cyber-beam-out {
+	0% {
+		transform: translateY(104vh);
+		opacity: 0;
+	}
+	25% {
+		opacity: 1;
+	}
+	100% {
+		transform: translateY(48vh);
+		opacity: 0.95;
+	}
+}
+
+@keyframes unisono-cyber-word-in {
+	0% {
+		opacity: 0;
+		clip-path: inset(0 0 100% 0);
+		transform: skewX(-10deg) scale(0.96);
+	}
+	28% {
+		opacity: 1;
+		clip-path: inset(0 0 0% 0);
+		transform: skewX(3deg) scale(1.02);
+	}
+	44% {
+		opacity: 1;
+		transform: skewX(0deg) scale(1);
+	}
+	72% {
+		opacity: 1;
+		transform: scale(1.02);
+	}
+	100% {
+		opacity: 0;
+		transform: scale(1.14);
+		filter: blur(8px);
+	}
+}
+
+@keyframes unisono-cyber-word-out {
+	0% {
+		opacity: 0;
+		transform: scale(1.12);
+	}
+	45% {
+		opacity: 1;
+		transform: skewX(-4deg) scale(1);
+	}
+	100% {
+		opacity: 0.85;
+		transform: scale(0.9);
+		clip-path: inset(46% 0 46% 0);
+	}
+}
+
+@keyframes unisono-cyber-bar-in {
+	0% {
+		transform: scaleX(0);
+		opacity: 0.2;
+	}
+	55% {
+		transform: scaleX(1);
+		opacity: 1;
+	}
+	100% {
+		transform: scaleX(1);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-cyber-bar-out {
+	0% {
+		transform: scaleX(1);
+		opacity: 0.9;
+	}
+	100% {
+		transform: scaleX(0.05);
+		opacity: 0.4;
+	}
+}
+
+/* 7. Sonic Rings (Звуковые кольца — 4 концентрических неоновых кольца + ядро) */
+.unisono-sonic-stage {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.unisono-sonic-glow {
+	position: absolute;
+	width: 340px;
+	height: 340px;
+	border-radius: 50%;
+	background: radial-gradient(
+		circle,
+		color-mix(in srgb, rgb(var(--accent)) 45%, transparent) 0%,
+		color-mix(in srgb, rgb(var(--accent)) 12%, transparent) 52%,
+		transparent 76%
+	);
+	filter: blur(22px);
+}
+
+.unisono-sonic-core {
+	position: relative;
+	z-index: 3;
+	width: 58px;
+	height: 58px;
+	border-radius: 50%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: radial-gradient(
+		circle at 35% 35%,
+		#ffffff 0%,
+		color-mix(in srgb, rgb(var(--accent)) 85%, white) 40%,
+		rgb(var(--accent)) 100%
+	);
+	box-shadow:
+		0 0 28px rgb(var(--accent)),
+		0 0 64px color-mix(in srgb, rgb(var(--accent)) 75%, transparent);
+	will-change: transform, opacity;
+}
+
+.unisono-sonic-core-dot {
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: rgba(255, 255, 255, 0.92);
+	box-shadow: 0 0 12px #ffffff;
+}
+
+.unisono-sonic-ring {
+	position: absolute;
+	z-index: 2;
+	width: 110px;
+	height: 110px;
+	border-radius: 50%;
+	border: 2.5px solid color-mix(in srgb, rgb(var(--accent)) 88%, white);
+	box-shadow:
+		0 0 24px color-mix(in srgb, rgb(var(--accent)) 70%, transparent),
+		inset 0 0 18px color-mix(in srgb, rgb(var(--accent)) 42%, transparent);
+	will-change: transform, opacity;
+}
+
+.unisono-splash.is-enter .unisono-sonic-core {
+	animation: unisono-sonic-core-in 0.74s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-splash.is-exit .unisono-sonic-core {
+	animation: unisono-sonic-core-out 0.28s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-sonic-ring--1 {
+	animation: unisono-sonic-ring-in 0.68s cubic-bezier(0.16, 1, 0.3, 1) 0ms both;
+}
+.unisono-splash.is-enter .unisono-sonic-ring--2 {
+	animation: unisono-sonic-ring-in 0.68s cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+}
+.unisono-splash.is-enter .unisono-sonic-ring--3 {
+	animation: unisono-sonic-ring-in 0.68s cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+}
+.unisono-splash.is-enter .unisono-sonic-ring--4 {
+	animation: unisono-sonic-ring-in 0.68s cubic-bezier(0.16, 1, 0.3, 1) 210ms both;
+}
+
+.unisono-splash.is-exit .unisono-sonic-ring--1 {
+	animation: unisono-sonic-ring-out 0.28s cubic-bezier(0.4, 0, 1, 1) 0ms both;
+}
+.unisono-splash.is-exit .unisono-sonic-ring--2 {
+	animation: unisono-sonic-ring-out 0.28s cubic-bezier(0.4, 0, 1, 1) 35ms both;
+}
+.unisono-splash.is-exit .unisono-sonic-ring--3 {
+	animation: unisono-sonic-ring-out 0.28s cubic-bezier(0.4, 0, 1, 1) 70ms both;
+}
+.unisono-splash.is-exit .unisono-sonic-ring--4 {
+	animation: unisono-sonic-ring-out 0.28s cubic-bezier(0.4, 0, 1, 1) 105ms both;
+}
+
+@keyframes unisono-sonic-core-in {
+	0% {
+		transform: scale(0.2);
+		opacity: 0;
+	}
+	30% {
+		transform: scale(1.22);
+		opacity: 1;
+	}
+	56% {
+		transform: scale(0.92);
+		opacity: 1;
+	}
+	100% {
+		transform: scale(2.6);
+		opacity: 0;
+		filter: blur(12px);
+	}
+}
+
+@keyframes unisono-sonic-core-out {
+	0% {
+		transform: scale(2.1);
+		opacity: 0;
+	}
+	50% {
+		transform: scale(1.1);
+		opacity: 1;
+	}
+	100% {
+		transform: scale(0.18);
+		opacity: 0.9;
+	}
+}
+
+@keyframes unisono-sonic-ring-in {
+	0% {
+		transform: scale(0.45);
+		opacity: 0;
+	}
+	22% {
+		opacity: 0.95;
+	}
+	100% {
+		transform: scale(8.2);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-sonic-ring-out {
+	0% {
+		transform: scale(6.4);
+		opacity: 0;
+	}
+	35% {
+		opacity: 0.85;
+	}
+	100% {
+		transform: scale(0.35);
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.unisono-splash,
+	.unisono-splash * {
+		animation: none !important;
+	}
+}
+
+/* === FOCUS VINYL & SETTINGS READABILITY === */
+html[data-wallpaper='on'] .unisono-settings-card {
+	background: color-mix(in srgb, rgb(var(--card)) 88%, transparent) !important;
+	backdrop-filter: blur(22px) saturate(1.35) !important;
+	-webkit-backdrop-filter: blur(22px) saturate(1.35) !important;
+	border-color: color-mix(in srgb, rgb(var(--border)) 85%, transparent) !important;
+	box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35) !important;
+}
+
+.unisono-vinyl-disc {
+	background:
+		radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.14), transparent 42%),
+		radial-gradient(circle at 72% 78%, rgba(255, 255, 255, 0.08), transparent 40%),
+		radial-gradient(circle, #18181f 0%, #0d0d12 52%, #14141b 78%, #09090d 100%);
+	animation: unisono-vinyl-spin 11s linear infinite;
+	will-change: transform;
+}
+
+.unisono-vinyl-disc.is-paused {
+	animation-play-state: paused;
+}
+
+.unisono-vinyl-grooves {
+	background: repeating-radial-gradient(
+		circle,
+		rgba(255, 255, 255, 0.05) 0px,
+		rgba(255, 255, 255, 0.05) 1px,
+		transparent 2px,
+		transparent 5px
+	);
+}
+
+@keyframes unisono-vinyl-spin {
+	from {
+		transform: rotate(0deg);
+	}
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.unisono-vinyl-tonearm {
+	position: absolute;
+	top: -10px;
+	right: -28px;
+	width: 110px;
+	height: 210px;
+	transform-origin: 76px 26px;
+	transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.unisono-vinyl-tonearm.is-engaged {
+	transform: rotate(22deg);
+}
+
+.unisono-vinyl-tonearm.is-rested {
+	transform: rotate(-4deg);
+}
+
+.unisono-tonearm-pivot {
+	position: absolute;
+	top: 6px;
+	right: 14px;
+	width: 40px;
+	height: 40px;
+	border-radius: 50%;
+	background: radial-gradient(circle at 35% 35%, #e5e7eb, #52525b 62%, #18181b 100%);
+	border: 2px solid rgba(255, 255, 255, 0.25);
+	box-shadow: 0 8px 20px rgba(0, 0, 0, 0.65);
+}
+
+.unisono-tonearm-rod {
+	position: absolute;
+	top: 38px;
+	right: 32px;
+	width: 5px;
+	height: 148px;
+	border-radius: 999px;
+	background: linear-gradient(to right, #a1a1aa, #f4f4f5, #52525b);
+	box-shadow: 2px 6px 14px rgba(0, 0, 0, 0.6);
+	transform: rotate(4deg);
+	transform-origin: top center;
+}
+
+.unisono-tonearm-head {
+	position: absolute;
+	bottom: 10px;
+	right: 34px;
+	width: 18px;
+	height: 28px;
+	border-radius: 4px;
+	background: linear-gradient(135deg, #3f3f46, #18181b);
+	border: 1px solid rgba(255, 255, 255, 0.28);
+	transform: rotate(16deg);
+	box-shadow: 0 6px 14px rgba(0, 0, 0, 0.7);
+}
+
+/* === SETTINGS PAGE ENTER ANIMATION === */
+.unisono-settings-anim--smooth .unisono-settings-card {
+	animation: unisono-settings-card-in 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.unisono-settings-anim--smooth .unisono-settings-card:nth-child(2) {
+	animation-delay: 45ms;
+}
+.unisono-settings-anim--smooth .unisono-settings-card:nth-child(3) {
+	animation-delay: 90ms;
+}
+
+.unisono-settings-anim--bento .unisono-settings-card {
+	animation: unisono-settings-bento-in 0.44s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.unisono-settings-anim--bento .unisono-settings-card:nth-child(2) {
+	animation-delay: 55ms;
+}
+.unisono-settings-anim--bento .unisono-settings-card:nth-child(3) {
+	animation-delay: 110ms;
+}
+
+@keyframes unisono-settings-card-in {
+	0% {
+		opacity: 0;
+		transform: translateY(14px) scale(0.99);
+	}
+	100% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+@keyframes unisono-settings-bento-in {
+	0% {
+		opacity: 0;
+		transform: translateY(20px) scale(0.965);
+	}
+	65% {
+		opacity: 1;
+		transform: translateY(-2px) scale(1.005);
+	}
+	100% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+/* UNISONO_LAYOUT_SAFE_FIX */
+.unisono-player-bar {
+	min-width: 0;
+}
+.unisono-player-bar > div {
+	min-width: 0;
+}
+.unisono-workspace > * {
+	min-width: 0;
+	min-height: 0;
+}
+
+/* UNISONO_CUSTOM_FONT_APPLY */
+html,
+body,
+button,
+input,
+select,
+textarea {
+	font-family: var(--unisono-font, 'Unisono Display', 'Segoe UI', system-ui, sans-serif);
+}
+
+/* Per-font readability scaling */
+html[data-font='pixel'] {
+	font-size: 13px;
+}
+
+html[data-font='hand'] {
+	font-size: 17px;
+}
+
+/* =========================================================
+   UI ANIMATION PRESETS & SLIDING NAV PILL
+   ========================================================= */
+.unisono-sliding-pill {
+	will-change: transform, width, height, opacity;
+	transition:
+		transform 0.34s cubic-bezier(0.34, 1.45, 0.64, 1),
+		width 0.3s cubic-bezier(0.34, 1.45, 0.64, 1),
+		height 0.28s cubic-bezier(0.34, 1.45, 0.64, 1),
+		opacity 0.2s ease;
+}
+
+html[data-ui-anim='smooth'] .unisono-sliding-pill {
+	transition:
+		transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+		width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+		height 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 0.18s ease;
+}
+
+html[data-ui-anim='off'] .unisono-sliding-pill,
+html[data-ui-anim='off'] .unisono-nav-item,
+html[data-ui-anim='off'] .unisono-settings-card {
+	transition: none !important;
+	animation: none !important;
+}
+
+/* =========================================================
+   5. FLOATING DOCK LAYOUT (Максимум воздуха + нижний док)
+   ========================================================= */
+html[data-layout='dock'] .unisono-shell {
+	background:
+		radial-gradient(circle at 18% 82%, rgba(var(--accent), 0.18), transparent 44%),
+		radial-gradient(circle at 84% 16%, rgba(var(--accent), 0.14), transparent 40%),
+		rgb(var(--background)) !important;
+}
+
+html[data-layout='dock'] .unisono-workspace {
+	padding: 6px 14px 6px 14px;
+	gap: 12px;
+}
+
+html[data-layout='dock'] .unisono-main,
+html[data-layout='dock'] .unisono-right-panel {
+	border-radius: 20px;
+	background: rgba(var(--card), 0.54) !important;
+	backdrop-filter: blur(22px) saturate(140%);
+	border: 1px solid rgba(255, 255, 255, 0.1) !important;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+/* =========================================================
+   6. STUDIO DECK LAYOUT (Компактный верх + широкая дека снизу)
+   ========================================================= */
+html[data-layout='studio'] .unisono-shell {
+	background:
+		linear-gradient(180deg, rgba(var(--accent), 0.08) 0%, transparent 24%), rgb(var(--background)) !important;
+}
+
+html[data-layout='studio'] .unisono-workspace {
+	padding: 6px 10px 8px 10px;
+	gap: 8px;
+}
+
+html[data-layout='studio'] .unisono-sidebar,
+html[data-layout='studio'] .unisono-main,
+html[data-layout='studio'] .unisono-right-panel {
+	border-radius: 14px;
+	background: rgba(var(--card), 0.82) !important;
+	border: 1px solid rgba(var(--border), 0.85) !important;
+}
+
+html[data-layout='studio'] .unisono-player-bar {
+	height: 88px;
+	width: auto !important;
+	margin: 0 10px 10px 10px;
+	border-radius: 16px;
+	background: linear-gradient(
+		180deg,
+		rgba(var(--card), 0.94) 0%,
+		rgba(var(--background), 0.96) 100%
+	) !important;
+	border: 1px solid rgba(var(--accent), 0.35) !important;
+	box-shadow:
+		0 10px 32px rgba(0, 0, 0, 0.45),
+		0 0 22px rgba(var(--accent), 0.12),
+		inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* =========================================================
+   UPGRADED ACOUSTIC & COVER-BLOOM SPLASH LAYERS
+   ========================================================= */
+.unisono-splash-acoustic-glow {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 50%;
+	height: 160px;
+	transform: translateY(-50%);
+	background: radial-gradient(
+		ellipse at center,
+		color-mix(in srgb, rgb(var(--accent)) 65%, transparent) 0%,
+		transparent 70%
+	);
+	filter: blur(28px);
+	z-index: 2;
+	pointer-events: none;
+}
+
+.unisono-splash-acoustic-pulse {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 140px;
+	height: 140px;
+	margin-left: -70px;
+	margin-top: -70px;
+	border-radius: 50%;
+	border: 2px solid color-mix(in srgb, rgb(var(--accent)) 85%, white);
+	box-shadow: 0 0 36px color-mix(in srgb, rgb(var(--accent)) 75%, transparent);
+	z-index: 3;
+	pointer-events: none;
+}
+
+.unisono-splash-acoustic-brand {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	z-index: 4;
+	font-size: clamp(24px, 4vw, 44px);
+	font-weight: 900;
+	letter-spacing: 0.36em;
+	text-indent: 0.36em;
+	color: #ffffff;
+	text-shadow:
+		0 0 20px color-mix(in srgb, rgb(var(--accent)) 90%, transparent),
+		0 0 42px color-mix(in srgb, rgb(var(--accent)) 60%, transparent);
+	pointer-events: none;
+}
+
+.unisono-splash.is-enter .unisono-splash-acoustic-pulse {
+	animation: unisono-acoustic-ring-in 0.72s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.unisono-splash.is-enter .unisono-splash-acoustic-brand {
+	animation: unisono-acoustic-brand-in 0.72s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.unisono-splash.is-exit .unisono-splash-acoustic-pulse,
+.unisono-splash.is-exit .unisono-splash-acoustic-brand,
+.unisono-splash.is-exit .unisono-splash-acoustic-glow {
+	animation: unisono-bloom-veil-out 0.26s ease-in both;
+}
+
+@keyframes unisono-acoustic-ring-in {
+	0% {
+		transform: scale(0.25);
+		opacity: 0;
+	}
+	28% {
+		transform: scale(1.1);
+		opacity: 0.95;
+	}
+	100% {
+		transform: scale(5.6);
+		opacity: 0;
+	}
+}
+
+@keyframes unisono-acoustic-brand-in {
+	0% {
+		opacity: 0;
+		letter-spacing: 0.55em;
+		transform: translate(-50%, -50%) scale(0.88);
+	}
+	26% {
+		opacity: 1;
+		letter-spacing: 0.36em;
+		transform: translate(-50%, -50%) scale(1);
+	}
+	66% {
+		opacity: 0.95;
+		transform: translate(-50%, -50%) scale(1.03);
+	}
+	100% {
+		opacity: 0;
+		transform: translate(-50%, -50%) scale(1.18);
+		filter: blur(8px);
+	}
+}
+
+.unisono-bloom-halo {
+	position: absolute;
+	z-index: 2;
+	width: 340px;
+	height: 340px;
+	border-radius: 50%;
+	background: radial-gradient(
+		circle,
+		color-mix(in srgb, rgb(var(--accent)) 55%, transparent) 0%,
+		transparent 70%
+	);
+	filter: blur(36px);
+	pointer-events: none;
+}
+
+.unisono-bloom-ring--outer {
+	width: 248px;
+	height: 248px;
+	border-style: dashed;
+	opacity: 0.55;
+	animation-delay: 55ms !important;
+}
+
+.unisono-bloom-label {
+	position: absolute;
+	bottom: 16vh;
+	z-index: 4;
+	font-size: 13px;
+	font-weight: 800;
+	letter-spacing: 0.4em;
+	text-indent: 0.4em;
+	color: rgba(255, 255, 255, 0.85);
+	text-shadow: 0 0 18px color-mix(in srgb, rgb(var(--accent)) 75%, transparent);
+	animation: unisono-bloom-veil-in 0.74s ease both;
+}
+
+/* =========================================================
+   FOCUS CASSETTE REELS & AUDIO-REACTIVE PET FX
+   ========================================================= */
+.unisono-cassette-reel {
+	animation: unisono-vinyl-spin 4.2s linear infinite;
+	will-change: transform;
+}
+
+.unisono-cassette-reel.is-paused {
+	animation-play-state: paused;
+}
+
+@keyframes unisono-pet-wind-kf {
+	0%,
+	100% {
+		transform: skewX(-16deg) translateX(3px) rotate(4deg);
+	}
+	50% {
+		transform: skewX(-24deg) translateX(7px) translateY(-2px) rotate(8deg);
+	}
+}
+
+.unisono-pet-wind {
+	animation: unisono-pet-wind-kf 0.14s ease-in-out infinite;
+	transform-origin: bottom center;
+}
+
+@keyframes unisono-wind-streak-kf {
+	0% {
+		transform: translateX(-8px) scaleX(0.6);
+		opacity: 0;
+	}
+	40% {
+		opacity: 1;
+	}
+	100% {
+		transform: translateX(10px) scaleX(1.25);
+		opacity: 0;
+	}
+}
+
+.unisono-wind-streak {
+	animation: unisono-wind-streak-kf 0.36s linear infinite;
+}
+
+@keyframes unisono-pet-scratch-kf {
+	0%,
+	100% {
+		transform: rotate(-6deg) translateY(0);
+	}
+	25% {
+		transform: rotate(8deg) translateY(-3px);
+	}
+	50% {
+		transform: rotate(-7deg) translateY(-1px);
+	}
+	75% {
+		transform: rotate(6deg) translateY(-3px);
+	}
+}
+
+.unisono-pet-scratch {
+	animation: unisono-pet-scratch-kf 0.24s ease-in-out infinite;
+}
+
+/* Eco Mode (0% GPU overhead while a game process is running) */
+html.unisono-eco-mode *,
+html.unisono-eco-mode *::before,
+html.unisono-eco-mode *::after {
+	animation-play-state: paused !important;
+	backdrop-filter: none !important;
+	-webkit-backdrop-filter: none !important;
+}
+
+html.unisono-eco-mode .unisono-live-wallpaper,
+html.unisono-eco-mode .unisono-ambient-bg,
+html.unisono-eco-mode canvas {
+	opacity: 0 !important;
+	pointer-events: none !important;
+}
+
+/* === Iconic Themes Signature Surfaces === */
+:root[data-skin='winamp-y2k'] .unisono-player-bar,
+:root[data-skin='winamp-y2k'] .unisono-settings-card {
+	box-shadow:
+		inset 0 1px 0 rgba(74, 222, 128, 0.28),
+		0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-skin='vhs-tape'] .unisono-shell::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	z-index: 90;
+	background: repeating-linear-gradient(
+		0deg,
+		rgba(255, 190, 120, 0.025) 0px,
+		rgba(255, 190, 120, 0.025) 1px,
+		transparent 1px,
+		transparent 3px
+	);
+}
+
+:root[data-skin='frutiger-aero'] .unisono-settings-card,
+:root[data-skin='frutiger-aero'] .unisono-player-bar,
+:root[data-skin='frutiger-aero'] .unisono-top-nav {
+	background-image: linear-gradient(
+		180deg,
+		rgba(255, 255, 255, 0.16) 0%,
+		rgba(34, 211, 238, 0.05) 48%,
+		rgba(6, 24, 38, 0.25) 100%
+	);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.34),
+		0 12px 32px rgba(0, 22, 40, 0.45);
+}
+
+:root[data-skin='oled-stealth'] body,
+:root[data-skin='oled-stealth'] .unisono-shell {
+	background: #000000 !important;
+}

@@ -1,0 +1,837 @@
+import { ipcMain, dialog, session } from 'electron';
+import { translateAndRomanizeLyrics } from '../providers/LyricsTranslationService';
+import {
+	closeDb,
+	addPlaylist,
+	removePlaylist,
+	renamePlaylist as renamePlaylistInDb,
+	getPlaylists,
+	getPlaylistTracks,
+	addPlaylistTrack,
+	removePlaylistTrack,
+	reorderPlaylistTracks,
+	reorderPlaylists,
+	movePlaylistTrack,
+	updatePlaylist,
+	PlaylistTrack,
+	getAllTracks,
+	getStreamingFavorites,
+	isStreamingFavorite,
+	addStreamingFavorite,
+	removeStreamingFavorite,
+	SYSTEM_PLAYLIST_ID,
+	upsertTrack,
+	saveDb,
+	removeTrack,
+	Track,
+	normalizeTrackId,
+} from '../db';
+import {
+	addFolder,
+	getFolders,
+	removeFolder,
+	scanFolder,
+	getTrackByUrl,
+	dbTrackToTrack,
+} from './scanner';
+import { UnifiedTrack, TrackSource, ProviderId } from '../../shared/types';
+import { fetchLyrics, searchTracksByLyrics } from '../providers/LyricsProvider';
+import { getProviderRegistry } from '../providers/ProviderRegistry';
+import crypto from 'crypto';
+
+function normalizeProviderId(id: string): ProviderId {
+	if (id === 'ytmusic' || id === 'deezer' || id === 'soundcloud' || id === 'local') {
+		return id;
+	}
+	return 'ytmusic';
+}
+
+function toSharedSource(source: {
+	providerId: string;
+	trackId?: string;
+	providerTrackId?: string;
+	quality?: string;
+}): TrackSource {
+	const trackId = source.trackId || source.providerTrackId || '';
+	return {
+		providerId: source.providerId,
+		trackId,
+		quality: source.quality,
+		...(source.providerTrackId ? { providerTrackId: source.providerTrackId } : {}),
+	};
+}
+
+export interface LyricsResult {
+	syncedLyrics?: string;
+	plainLyrics?: string;
+	error?: string;
+}
+
+export function registerLibraryHandlers(): void {
+	ipcMain.handle('unisono:library:selectFolder', async () => {
+		const result = await dialog.showOpenDialog({
+			properties: ['openDirectory', 'dontAddToRecent'],
+		});
+
+		if (result.canceled || result.filePaths.length === 0) {
+			return { ok: false, error: 'No folder selected' };
+		}
+
+		const folderPath = result.filePaths[0];
+		const folder = addFolder(folderPath);
+		return { ok: true, folder };
+	});
+
+	ipcMain.handle('unisono:library:getFolders', async () => {
+		return getFolders();
+	});
+
+	ipcMain.handle('unisono:library:removeFolder', async (_event, folderPath: string) => {
+		const removed = removeFolder(folderPath);
+		return { ok: removed };
+	});
+
+	ipcMain.handle('unisono:library:scanFolder', async (_event, folderPath: string) => {
+		try {
+			const result = await scanFolder(folderPath);
+
+			return { ok: true, result };
+		} catch (error) {
+			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		}
+	});
+
+	// Bug 2 Fix: Only return real local files, not streaming tracks
+	ipcMain.handle('unisono:library:getTracks', async () => {
+		const allDbTracks = getAllTracks();
+		// Filter to only include tracks with valid filePath (real local files)
+		return allDbTracks
+			.filter(t => Boolean(t.filePath && t.filePath.trim().length > 0))
+			.map(t => ({
+				id: t.id,
+				title: t.title,
+				artist: t.artist,
+				album: t.album ?? undefined,
+				duration: t.duration,
+				coverDataUrl: t.coverDataUrl ?? undefined,
+				filePath: t.filePath || undefined,
+				sources: t.sources || [],
+				addedAt: t.addedAt,
+				bitrate: t.bitrate,
+			}));
+	});
+
+	ipcMain.handle('unisono:library:searchTracks', async (_event, query: string) => {
+		if (!query || query.trim() === '') {
+			return [];
+		}
+		// Filter to only include tracks with valid filePath (real local files)
+		return getAllTracks()
+			.filter(t => Boolean(t.filePath && t.filePath.trim().length > 0))
+			.filter(t => t.sources?.some(s => s.providerId === 'local'))
+			.filter(
+				t =>
+					t.title.toLowerCase().includes(query.toLowerCase()) ||
+					t.artist.toLowerCase().includes(query.toLowerCase()) ||
+					(t.album ?? '').toLowerCase().includes(query.toLowerCase())
+			);
+	});
+
+	ipcMain.handle('unisono:library:getTrackByPath', async (_event, filePath: string) => {
+		const dbTrack = getTrackByUrl(filePath);
+		if (dbTrack) {
+			return dbTrackToTrack(dbTrack);
+		}
+		return null;
+	});
+
+	// Delete local track from library
+	ipcMain.handle('unisono:library:deleteTrack', async (_event, trackId: string) => {
+		try {
+			removeTrack(trackId);
+			return { ok: true };
+		} catch (error) {
+			console.error('Failed to delete local track:', error);
+			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		}
+	});
+
+	// Playlists IPC handlers
+	ipcMain.handle('unisono:playlists:list', async () => {
+		return getPlaylists();
+	});
+
+	ipcMain.handle('unisono:playlists:create', async (_event, name: string) => {
+		const id = crypto.randomUUID();
+		const now = new Date().toISOString();
+		// Get current user playlists count for position
+		const playlists = getPlaylists();
+		const userPlaylists = playlists.filter(p => !p.isSystem);
+		const playlist = {
+			id,
+			name,
+			description: '',
+			coverDataUrl: null,
+			createdAt: now,
+			position: userPlaylists.length,
+		};
+		addPlaylist(playlist);
+		return playlist;
+	});
+
+	ipcMain.handle('unisono:playlists:rename', async (_event, playlistId: string, name: string) => {
+		// Protect system playlist
+		const playlist = getPlaylists().find(p => p.id === playlistId);
+		if (playlist?.isSystem) {
+			return false;
+		}
+		return renamePlaylistInDb(playlistId, name);
+	});
+
+	ipcMain.handle('unisono:playlists:delete', async (_event, playlistId: string) => {
+		// Protect system playlist
+		const playlist = getPlaylists().find(p => p.id === playlistId);
+		if (playlist?.isSystem) {
+			console.warn('[ipc.ts] Attempted to delete system playlist - denied');
+			return false;
+		}
+		removePlaylist(playlistId);
+		return true;
+	});
+
+	ipcMain.handle(
+		'unisono:playlists:addTrack',
+		async (_event, playlistId: string, track: UnifiedTrack) => {
+			console.log(`[ipc.ts] addTrack called: playlistId=${playlistId}, trackId=${track.id}`);
+
+			// Protect system playlists - cannot add via this method
+			const playlist = getPlaylists().find(p => p.id === playlistId);
+			if (playlist?.isSystem) {
+				console.warn(
+					'[ipc.ts] Cannot add track to system playlist via addTrack - use favorites:toggle'
+				);
+				return false;
+			}
+
+			// First, ensure the track exists in the DB (for streaming tracks)
+			// Convert UnifiedTrack to Track format and upsert
+			const dbTrack: Track = {
+				id: track.id,
+				title: track.title,
+				artist: track.artists.join(', '),
+				album: track.album,
+				duration: track.duration,
+				filePath: '', // Streaming tracks don't have local file paths
+				coverDataUrl: track.cover || null,
+				bitrate: null,
+				addedAt: new Date().toISOString(),
+				sources:
+					track.sources?.map(s => ({
+						providerId: s.providerId,
+						trackId: s.trackId || s.providerTrackId || '',
+						providerTrackId: s.providerTrackId,
+						quality: s.quality,
+					})) || [],
+			};
+			upsertTrack(dbTrack);
+
+			// Now add to playlist
+			const existingTracks = getPlaylistTracks(playlistId);
+			const position = existingTracks.length;
+			const playlistTrack: PlaylistTrack = {
+				playlistId,
+				trackId: `favorite-${track.id}`,
+				position,
+			};
+			addPlaylistTrack(playlistTrack);
+			console.log(`[ipc.ts] Successfully added track to playlist: ${playlistId}`);
+			return true;
+		}
+	);
+
+	ipcMain.handle(
+		'unisono:playlists:removeTrack',
+		async (_event, playlistId: string, trackId: string) => {
+			const playlistTracks = getPlaylistTracks(playlistId);
+			const targetTrackId = trackId.startsWith('favorite-') ? trackId : `favorite-${trackId}`;
+			const foundTrack = playlistTracks.find(pt => pt.trackId === targetTrackId);
+			if (!foundTrack) return false;
+
+			removePlaylistTrack(playlistId, targetTrackId);
+			// Reorder remaining tracks
+			const remainingTrackIds = playlistTracks
+				.filter(pt => pt.trackId !== targetTrackId)
+				.map(pt => pt.trackId);
+			reorderPlaylistTracks(playlistId, remainingTrackIds);
+			return true;
+		}
+	);
+
+	ipcMain.handle('unisono:playlists:getTracks', async (_event, playlistId: string) => {
+		const playlistTracks = getPlaylistTracks(playlistId);
+
+		// Get all tracks from database to resolve track IDs
+		const allDbTracks = getAllTracks();
+		// Bug 1 Fix: Normalize track IDs when building the map
+		const trackMap = new Map(allDbTracks.map(t => [normalizeTrackId(t.id), t]));
+
+		// Also load streaming favorites for non-local tracks
+		const streamingFavorites = getStreamingFavorites();
+		const streamingMap = new Map(streamingFavorites.map(sf => [normalizeTrackId(sf.id), sf]));
+
+		const unifiedTracks: UnifiedTrack[] = [];
+		const seenTrackIds = new Set<string>();
+		for (const pt of playlistTracks) {
+			// Bug 1 Fix: Normalize ID by removing the favorite- prefix if present
+			const actualTrackId = normalizeTrackId(pt.trackId);
+			if (seenTrackIds.has(actualTrackId)) continue;
+			seenTrackIds.add(actualTrackId);
+
+			// Try local track first
+			const track = trackMap.get(actualTrackId);
+			if (track) {
+				// Check if it's a local track (has file path and local source)
+				const isLocal = !!track.filePath && track.sources?.some(s => s.providerId === 'local');
+				if (isLocal) {
+					// Use existing sources if present, only use 'local' provider if no sources and has filePath
+					const trackSources: TrackSource[] =
+						track.sources && track.sources.length > 0
+							? track.sources.map(toSharedSource)
+							: track.filePath
+								? [
+										{
+											providerId: 'local',
+											trackId: track.id,
+											quality: track.bitrate ? `${track.bitrate}kbps` : undefined,
+										},
+									]
+								: [];
+					unifiedTracks.push({
+						id: track.id,
+						providerId: 'local',
+						title: track.title,
+						artists: [track.artist],
+						album: track.album ?? undefined,
+						duration: track.duration,
+						cover: track.coverDataUrl ?? undefined,
+						sources: trackSources,
+					});
+					continue;
+				}
+				// Non-local track with sources - treat as streaming
+				const trackSources: TrackSource[] =
+					track.sources && track.sources.length > 0
+						? track.sources.map(toSharedSource)
+						: [
+								{
+									providerId: 'local',
+									trackId: track.id,
+									quality: track.bitrate ? `${track.bitrate}kbps` : undefined,
+								},
+							];
+				unifiedTracks.push({
+					id: track.id,
+					providerId: normalizeProviderId(trackSources[0]?.providerId ?? ''),
+					title: track.title,
+					artists: [track.artist],
+					album: track.album ?? undefined,
+					duration: track.duration,
+					cover: track.coverDataUrl ?? undefined,
+					sources: trackSources,
+				});
+				continue;
+			}
+
+			// Try streaming favorite
+			const streamingFav = streamingMap.get(actualTrackId);
+			if (streamingFav) {
+				const source = toSharedSource(streamingFav.source);
+				unifiedTracks.push({
+					id: streamingFav.id,
+					providerId: normalizeProviderId(source.providerId),
+					title: streamingFav.title,
+					artists: streamingFav.artists,
+					album: streamingFav.album,
+					duration: streamingFav.duration,
+					cover: streamingFav.cover,
+					sources: [source],
+				});
+				continue;
+			}
+
+			// Bug 1 Fix: Track not found in DB or streaming favorites - log warning
+			console.warn(
+				`[ipc.ts] Filtering out orphaned playlist track: ${actualTrackId} in playlist ${playlistId}`
+			);
+		}
+
+		return unifiedTracks;
+	});
+
+	ipcMain.handle(
+		'unisono:playlists:reorderTracks',
+		async (_event, playlistId: string, trackIds: string[]) => {
+			reorderPlaylistTracks(playlistId, trackIds);
+			return true;
+		}
+	);
+
+	ipcMain.handle(
+		'unisono:playlists:moveTrack',
+		async (
+			_event,
+			trackId: string,
+			_fromPlaylistId: string,
+			toPlaylistId: string,
+			newPosition?: number
+		) => {
+			// For moving to system playlist, use different logic
+			if (toPlaylistId === SYSTEM_PLAYLIST_ID) {
+				// Get the track from the source
+				// The trackId should have favorite- prefix for system operations
+				return movePlaylistTrack(trackId, _fromPlaylistId, toPlaylistId, newPosition);
+			}
+			return movePlaylistTrack(trackId, _fromPlaylistId, toPlaylistId, newPosition);
+		}
+	);
+
+	ipcMain.handle('unisono:playlists:reorder', async (_event, playlistIds: string[]) => {
+		reorderPlaylists(playlistIds);
+		return true;
+	});
+
+	ipcMain.handle(
+		'unisono:playlists:update',
+		async (
+			_event,
+			playlistId: string,
+			updates: { name?: string; description?: string; coverDataUrl?: string | null }
+		) => {
+			return updatePlaylist(playlistId, updates);
+		}
+	);
+
+	ipcMain.handle('unisono:playlists:get', async (_event, playlistId: string) => {
+		const playlists = getPlaylists();
+		const playlist = playlists.find(p => p.id === playlistId);
+		if (!playlist) return null;
+		return {
+			id: playlist.id,
+			name: playlist.name,
+			description: playlist.description,
+			coverDataUrl: playlist.coverDataUrl,
+			createdAt: playlist.createdAt,
+			isSystem: playlist.isSystem,
+			position: playlist.position,
+		};
+	});
+
+	// Favorites IPC handlers
+	ipcMain.handle('unisono:favorites:list', async () => {
+		const playlists = getPlaylists();
+		const favoritesPlaylist = playlists.find(p => p.id === SYSTEM_PLAYLIST_ID);
+
+		const allTracks: UnifiedTrack[] = [];
+		if (favoritesPlaylist) {
+			const playlistTracks = getPlaylistTracks(favoritesPlaylist.id);
+			const allDbTracks = getAllTracks();
+
+			// Bug 1 Fix: Normalize track IDs when building the map
+			const trackMap = new Map(allDbTracks.map(t => [normalizeTrackId(t.id), t]));
+
+			// Also check streaming favorites
+			const streamingFavorites = getStreamingFavorites();
+			const streamingMap = new Map(streamingFavorites.map(sf => [normalizeTrackId(sf.id), sf]));
+
+			for (const pt of playlistTracks) {
+				// Bug 1 Fix: Normalize ID by removing the favorite- prefix if present
+				const actualTrackId = normalizeTrackId(pt.trackId);
+
+				// Try to find in main DB tracks
+				const track = trackMap.get(actualTrackId);
+				if (track) {
+					// Use existing sources if present, only use 'local' provider if no sources and has filePath
+					const trackSources: TrackSource[] =
+						track.sources && track.sources.length > 0
+							? track.sources.map(toSharedSource)
+							: track.filePath
+								? [
+										{
+											providerId: 'local',
+											trackId: track.id,
+											quality: track.bitrate ? `${track.bitrate}kbps` : undefined,
+										},
+									]
+								: [];
+					allTracks.push({
+						id: track.id,
+						providerId: normalizeProviderId(trackSources[0]?.providerId ?? ''),
+						title: track.title,
+						artists: [track.artist],
+						album: track.album ?? undefined,
+						duration: track.duration,
+						cover: track.coverDataUrl ?? undefined,
+						sources: trackSources,
+					});
+					continue;
+				}
+
+				// Try streaming favorites
+				const streamingFav = streamingMap.get(actualTrackId);
+				if (streamingFav) {
+					const source = toSharedSource(streamingFav.source);
+					allTracks.push({
+						id: streamingFav.id,
+						providerId: normalizeProviderId(source.providerId),
+						title: streamingFav.title,
+						artists: streamingFav.artists,
+						album: streamingFav.album,
+						duration: streamingFav.duration,
+						cover: streamingFav.cover,
+						sources: [source],
+					});
+					continue;
+				}
+			}
+		}
+
+		// Return all tracks from favorites
+		return allTracks;
+	});
+
+	ipcMain.handle(
+		'unisono:favorites:toggle',
+		async (_event, trackId: string, track?: UnifiedTrack) => {
+			const playlists = getPlaylists();
+			const favoritesPlaylist = playlists.find(p => p.id === SYSTEM_PLAYLIST_ID);
+
+			// Bug 1 Fix: Normalize track ID by removing prefix if present
+			const normalizedTrackId = normalizeTrackId(trackId);
+			const targetTrackId = trackId.startsWith('favorite-') ? trackId : `favorite-${trackId}`;
+
+			// Check if already in "Избранное" playlist
+			if (favoritesPlaylist) {
+				const existingTracks = getPlaylistTracks(favoritesPlaylist.id);
+				if (existingTracks.some(pt => normalizeTrackId(pt.trackId) === normalizedTrackId)) {
+					// Remove from "Избранное" playlist
+					const existingTrackId = existingTracks.find(
+						pt => normalizeTrackId(pt.trackId) === normalizedTrackId
+					);
+					if (existingTrackId) {
+						removePlaylistTrack(favoritesPlaylist.id, existingTrackId.trackId);
+					}
+					// Also remove from streaming favorites if present
+					removeStreamingFavorite(normalizedTrackId);
+					// Reorder remaining tracks
+					const remainingTrackIds = existingTracks
+						.filter(pt => normalizeTrackId(pt.trackId) !== normalizedTrackId)
+						.map(pt => pt.trackId);
+					reorderPlaylistTracks(favoritesPlaylist.id, remainingTrackIds);
+					saveDb();
+					return false;
+				}
+			}
+
+			// Check streaming favorites (legacy)
+			if (isStreamingFavorite(normalizedTrackId)) {
+				removeStreamingFavorite(normalizedTrackId);
+				return false;
+			}
+
+			// Not a favorite - add to "Избранное" playlist if we have track metadata
+			if (track && favoritesPlaylist) {
+				// Ensure track is in DB
+				const dbTrack: Track = {
+					id: track.id,
+					title: track.title,
+					artist: track.artists.join(', '),
+					album: track.album,
+					duration: track.duration,
+					filePath: '',
+					coverDataUrl: track.cover || null,
+					bitrate: null,
+					addedAt: new Date().toISOString(),
+					sources:
+						track.sources?.map(s => ({
+							providerId: s.providerId,
+							trackId: s.trackId || s.providerTrackId || '',
+							providerTrackId: s.providerTrackId,
+							quality: s.quality,
+						})) || [],
+				};
+				upsertTrack(dbTrack);
+
+				const position = getPlaylistTracks(favoritesPlaylist.id).length;
+				const playlistTrack: PlaylistTrack = {
+					playlistId: favoritesPlaylist.id,
+					trackId: targetTrackId,
+					position,
+				};
+				addPlaylistTrack(playlistTrack);
+				// Also add to streaming favorites for consistency
+				const now = new Date().toISOString();
+				addStreamingFavorite({
+					id: track.id,
+					title: track.title,
+					artists: track.artists,
+					album: track.album,
+					duration: track.duration,
+					cover: track.cover,
+					source: track.sources?.[0] || { providerId: 'unknown', trackId: track.id },
+					addedAt: now,
+				});
+				saveDb();
+				return true;
+			}
+
+			// No track metadata provided - add to streaming favorites
+			if (track) {
+				const now = new Date().toISOString();
+				addStreamingFavorite({
+					id: track.id,
+					title: track.title,
+					artists: track.artists,
+					album: track.album,
+					duration: track.duration,
+					cover: track.cover,
+					source: track.sources?.[0] || { providerId: 'unknown', trackId: track.id },
+					addedAt: now,
+				});
+				return true;
+			}
+
+			// No track metadata provided - cannot add
+			return false;
+		}
+	);
+
+	ipcMain.handle(
+		'unisono:favorites:addStreaming',
+		async (
+			_event,
+			favorite: {
+				id: string;
+				title: string;
+				artists: string[];
+				album?: string;
+				duration: number;
+				cover?: string;
+				source: {
+					providerId: string;
+					trackId?: string;
+					providerTrackId?: string;
+					quality?: string;
+				};
+			}
+		) => {
+			if (!favorite || !favorite.id) return false;
+
+			const favoriteSource = toSharedSource(favorite.source);
+
+			// Check if already a streaming favorite
+			if (isStreamingFavorite(favorite.id)) {
+				removeStreamingFavorite(favorite.id);
+				return false;
+			}
+
+			// Add to DB as a streaming track (with empty filePath)
+			const dbTrack: Track = {
+				id: favorite.id,
+				title: favorite.title,
+				artist: favorite.artists.join(', '),
+				album: favorite.album,
+				duration: favorite.duration,
+				filePath: '', // Streaming tracks don't have local file paths
+				coverDataUrl: favorite.cover || null,
+				bitrate: null,
+				addedAt: new Date().toISOString(),
+				sources: [favoriteSource],
+			};
+			upsertTrack(dbTrack);
+
+			// Add to streaming favorites
+			const now = new Date().toISOString();
+			addStreamingFavorite({
+				id: favorite.id,
+				title: favorite.title,
+				artists: favorite.artists,
+				album: favorite.album,
+				duration: favorite.duration,
+				cover: favorite.cover,
+				source: favoriteSource,
+				addedAt: now,
+			});
+
+			// Also add to system playlist
+			const playlists = getPlaylists();
+			const favoritesPlaylist = playlists.find(p => p.id === SYSTEM_PLAYLIST_ID);
+			if (favoritesPlaylist) {
+				const position = getPlaylistTracks(favoritesPlaylist.id).length;
+				const playlistTrack: PlaylistTrack = {
+					playlistId: favoritesPlaylist.id,
+					trackId: `favorite-${favorite.id}`,
+					position,
+				};
+				addPlaylistTrack(playlistTrack);
+			}
+
+			saveDb();
+			return true;
+		}
+	);
+
+	ipcMain.handle('unisono:favorites:isFavorite', async (_event, trackId: string) => {
+		const playlists = getPlaylists();
+		const favoritesPlaylist = playlists.find(p => p.id === SYSTEM_PLAYLIST_ID);
+
+		if (favoritesPlaylist) {
+			const existingTracks = getPlaylistTracks(favoritesPlaylist.id);
+			const normalizedTrackId = normalizeTrackId(trackId);
+
+			// Check local playlist
+			if (existingTracks.some(pt => normalizeTrackId(pt.trackId) === normalizedTrackId)) {
+				return true;
+			}
+		}
+
+		// Check streaming favorites
+		if (isStreamingFavorite(normalizeTrackId(trackId))) {
+			return true;
+		}
+
+		return false;
+	});
+
+	// Lyrics IPC handler
+	ipcMain.handle('unisono:lyrics:get', async (_event, artist: string, title: string) => {
+		try {
+			const lyrics = await fetchLyrics(artist, title);
+			const { loadLyricsOffset } = await import('../providers/LyricsProvider');
+			const offset = loadLyricsOffset(artist, title);
+			return { ...lyrics, offsetMs: offset };
+		} catch (error) {
+			console.error('Failed to fetch lyrics:', error);
+			return { error: 'Failed to fetch lyrics' };
+		}
+	});
+
+	// Lyrics offset handler
+	ipcMain.handle(
+		'unisono:lyrics:setOffset',
+		async (_event, artist: string, title: string, offsetMs: number) => {
+			try {
+				const { saveLyricsOffset } = await import('../providers/LyricsProvider');
+				saveLyricsOffset(artist, title, offsetMs);
+				return { ok: true };
+			} catch (error) {
+				console.error('Failed to save lyrics offset:', error);
+				return { ok: false, error: error instanceof Error ? error.message : String(error) };
+			}
+		}
+	);
+
+	ipcMain.handle('unisono:lyrics:getOffset', async (_event, artist: string, title: string) => {
+		try {
+			const { loadLyricsOffset } = await import('../providers/LyricsProvider');
+			return loadLyricsOffset(artist, title);
+		} catch (error) {
+			console.error('Failed to load lyrics offset:', error);
+			return 0;
+		}
+	});
+
+	ipcMain.handle('unisono:lyrics:searchByText', async (_event, snippet: string) => {
+		try {
+			const matches = await searchTracksByLyrics(snippet);
+			if (matches.length === 0) return [];
+			const registry = getProviderRegistry();
+			const resolved = await Promise.all(
+				matches.map(async match => {
+					try {
+						const found = await registry.searchAll(`${match.artist} ${match.title}`);
+						return { ...match, track: found[0] };
+					} catch {
+						return match;
+					}
+				})
+			);
+			return resolved;
+		} catch (error) {
+			console.error('Failed to search tracks by lyrics:', error);
+			return [];
+		}
+	});
+
+	ipcMain.handle(
+		'unisono:lyrics:translate',
+		async (_event, lines: string[], targetLang?: 'ru' | 'uk' | 'en') => {
+			try {
+				return await translateAndRomanizeLyrics(lines, targetLang ?? 'ru');
+			} catch (error) {
+				console.error('Failed to translate/romanize lyrics:', error);
+				return { detectedLang: 'auto', translations: [], romanizations: [] };
+			}
+		}
+	);
+}
+
+function getMimeType(filePath: string): string {
+	const ext = filePath.split('.').pop()?.toLowerCase() || '';
+	const mimeTypes: Record<string, string> = {
+		'.mp3': 'audio/mpeg',
+		'.flac': 'audio/flac',
+		'.wav': 'audio/wav',
+		'.ogg': 'audio/ogg',
+		'.m4a': 'audio/mp4',
+		'.opus': 'audio/opus',
+		'.aac': 'audio/aac',
+		'.wma': 'audio/wma',
+	};
+	return mimeTypes[ext] || 'application/octet-stream';
+}
+
+export function setupMediaProtocol(): void {
+	session.fromPartition('default').protocol.handle('unisono-media', async request => {
+		const url = new URL(request.url);
+		// Remove leading slash from pathname (URL.pathname starts with /)
+		let filePath = url.pathname;
+		if (filePath.startsWith('/')) {
+			filePath = filePath.slice(1);
+		}
+
+		if (!filePath || filePath === '/') {
+			return new Response('Not Found', { status: 404 });
+		}
+
+		const decodedPath = decodeURIComponent(filePath);
+
+		try {
+			const fs = await import('fs');
+			if (!fs.existsSync(decodedPath)) {
+				return new Response('File not found', { status: 404 });
+			}
+
+			const fileBuffer = fs.readFileSync(decodedPath);
+			const mimeType = getMimeType(decodedPath);
+
+			const headers = new Headers();
+			headers.set('Content-Type', mimeType);
+			headers.set('Accept-Ranges', 'bytes');
+
+			// Check for Range header support
+			const rangeHeader = request.headers.get('Range');
+			if (rangeHeader) {
+				headers.set('Content-Range', rangeHeader);
+			}
+
+			return new Response(fileBuffer, { status: 200, headers });
+		} catch (error) {
+			console.error('Media protocol error:', error);
+			return new Response('Internal server error', { status: 500 });
+		}
+	});
+}
+
+export function closeLibrary(): void {
+	closeDb();
+}
