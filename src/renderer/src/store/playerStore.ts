@@ -5,6 +5,14 @@ import { waveEngine } from '../audio/WaveEngine';
 import { getTrackBpm } from '../audio/bpmAnalyzer';
 import { useAudioStudioStore } from './audioStudioStore';
 import { useListeningStatsStore } from './listeningStatsStore';
+import { useBlacklistStore, isTrackBlacklisted } from './blacklistStore';
+import {
+	createQueueSnapshot,
+	pushQueueUndo,
+	performQueueUndo,
+	performQueueRedo,
+	type QueueSnapshot,
+} from './queueHistory';
 import { unisono } from '../unisono';
 import { UnifiedTrack, LyricsMode, WaveMode } from '../../../shared/types';
 
@@ -147,6 +155,8 @@ type PlayerState = {
 	waveMode: WaveMode;
 	lyricsMode: LyricsMode;
 	sessionPlayedTracks: Set<string>;
+	queueUndoStack: QueueSnapshot[];
+	queueRedoStack: QueueSnapshot[];
 
 	initialize: () => Promise<void>;
 	play: (track?: Track) => Promise<void>;
@@ -164,6 +174,9 @@ type PlayerState = {
 	clearQueue: () => void;
 	reorderQueue: (fromIndex: number, toIndex: number) => void;
 	sortQueueByBpm: (mode: 'asc' | 'desc' | 'wave') => void;
+	undoQueue: () => { ok: boolean; label?: string };
+	redoQueue: () => { ok: boolean; label?: string };
+	pruneBlacklistedFromQueue: () => number;
 	togglePinTrack: (trackId: string) => void;
 	nextTrack: (reason?: 'manual' | 'ended') => Promise<void>;
 	prevTrack: () => Promise<void>;
@@ -722,6 +735,8 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 		waveMode: waveEngine.loadMode(),
 		lyricsMode: loadLyricsMode(),
 		sessionPlayedTracks: new Set(),
+		queueUndoStack: [],
+		queueRedoStack: [],
 
 		initialize: initializeStore,
 
@@ -966,6 +981,12 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 		},
 
 		removeFromQueue(index: number) {
+			const prev = get();
+			if (index < 0 || index >= prev.queue.length) return;
+			const history = pushQueueUndo(
+				prev.queueUndoStack,
+				createQueueSnapshot(prev, 'Удаление из очереди')
+			);
 			if (engine) {
 				engine.removeFromQueue(index);
 			}
@@ -983,12 +1004,20 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 					queue: newQueue,
 					currentIndex: newIndex,
 					currentTrack,
+					queueUndoStack: history.undoStack,
+					queueRedoStack: history.redoStack,
 				};
 			});
 			persistNow();
 		},
 
 		clearQueue() {
+			const prev = get();
+			if (prev.queue.length === 0) return;
+			const history = pushQueueUndo(
+				prev.queueUndoStack,
+				createQueueSnapshot(prev, 'Очистка очереди')
+			);
 			playRequestId += 1;
 			prefetchedTrackId = null;
 			if (engine) {
@@ -1003,6 +1032,8 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 				isPlaying: false,
 				currentTime: 0,
 				duration: 0,
+				queueUndoStack: history.undoStack,
+				queueRedoStack: history.redoStack,
 			});
 			try {
 				localStorage.removeItem(PLAYBACK_SESSION_KEY);
@@ -1012,7 +1043,8 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 		},
 
 		reorderQueue(fromIndex: number, toIndex: number) {
-			const { queue, currentIndex } = get();
+			const prev = get();
+			const { queue, currentIndex } = prev;
 			if (
 				fromIndex === toIndex ||
 				fromIndex < 0 ||
@@ -1022,6 +1054,10 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 			) {
 				return;
 			}
+			const history = pushQueueUndo(
+				prev.queueUndoStack,
+				createQueueSnapshot(prev, 'Перемещение в очереди')
+			);
 			const nextQueue = [...queue];
 			const [moved] = nextQueue.splice(fromIndex, 1);
 			nextQueue.splice(toIndex, 0, moved);
@@ -1038,9 +1074,81 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 			set({
 				queue: nextQueue,
 				currentIndex: nextIndex,
+				queueUndoStack: history.undoStack,
+				queueRedoStack: history.redoStack,
 			});
 			engine?.syncQueueState(nextQueue, nextIndex);
 			persistNow();
+		},
+
+		undoQueue() {
+			const prev = get();
+			const res = performQueueUndo(prev.queueUndoStack, prev.queueRedoStack, prev);
+			if (!res) return { ok: false };
+			set({
+				queue: res.target.queue,
+				currentIndex: res.target.currentIndex,
+				currentTrack: res.target.currentTrack,
+				pinnedTrackIds: res.target.pinnedTrackIds,
+				queueUndoStack: res.undoStack,
+				queueRedoStack: res.redoStack,
+			});
+			engine?.syncQueueState(res.target.queue, res.target.currentIndex);
+			persistNow();
+			return { ok: true, label: res.target.label };
+		},
+
+		redoQueue() {
+			const prev = get();
+			const res = performQueueRedo(prev.queueUndoStack, prev.queueRedoStack, prev);
+			if (!res) return { ok: false };
+			set({
+				queue: res.target.queue,
+				currentIndex: res.target.currentIndex,
+				currentTrack: res.target.currentTrack,
+				pinnedTrackIds: res.target.pinnedTrackIds,
+				queueUndoStack: res.undoStack,
+				queueRedoStack: res.redoStack,
+			});
+			engine?.syncQueueState(res.target.queue, res.target.currentIndex);
+			persistNow();
+			return { ok: true, label: res.target.label };
+		},
+
+		pruneBlacklistedFromQueue() {
+			const prev = get();
+			const bl = useBlacklistStore.getState();
+			if (prev.queue.length === 0) return 0;
+			const kept: Track[] = [];
+			let nextIndex = prev.currentIndex;
+			let removedCount = 0;
+
+			prev.queue.forEach((track, idx) => {
+				const isCurrent = idx === prev.currentIndex;
+				if (!isCurrent && isTrackBlacklisted(track, bl)) {
+					removedCount += 1;
+					if (idx < prev.currentIndex) {
+						nextIndex -= 1;
+					}
+				} else {
+					kept.push(track);
+				}
+			});
+
+			if (removedCount === 0) return 0;
+			const history = pushQueueUndo(
+				prev.queueUndoStack,
+				createQueueSnapshot(prev, 'Скрытие из очереди')
+			);
+			set({
+				queue: kept,
+				currentIndex: nextIndex,
+				queueUndoStack: history.undoStack,
+				queueRedoStack: history.redoStack,
+			});
+			engine?.syncQueueState(kept, nextIndex);
+			persistNow();
+			return removedCount;
 		},
 
 		togglePinTrack(trackId: string) {
@@ -1375,8 +1483,16 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 				sorted = [...rise, ...fall];
 			}
 
+			const history = pushQueueUndo(
+				state.queueUndoStack,
+				createQueueSnapshot(state, 'Сортировка по BPM')
+			);
 			const nextQueue = [...head, ...pinnedUpcoming, ...sorted];
-			set({ queue: nextQueue });
+			set({
+				queue: nextQueue,
+				queueUndoStack: history.undoStack,
+				queueRedoStack: history.redoStack,
+			});
 			engine?.syncQueueState(nextQueue, anchorIdx);
 			persistNow();
 		},

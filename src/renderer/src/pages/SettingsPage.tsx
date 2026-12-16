@@ -51,6 +51,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@renderer/lib/utils';
 import { EqualizerPanel } from '../components/EqualizerPanel';
+import { BlacklistSettingsCard } from '../components/BlacklistSettingsCard';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { unisono, type RemoteServerInfo, type AudioCacheStats } from '../unisono';
 import {
@@ -1607,6 +1608,16 @@ export function SettingsPage() {
 							<div className="mt-5 pt-5 border-t border-border/50">
 								<EqualizerPanel />
 							</div>
+						</div>
+					)}
+
+					{/* === ПЛЕЕР: Чёрный список (Скрытые артисты и треки) === */}
+					{showSection(
+						'playback',
+						'блэклист blacklist чёрный список черный список скрытые скрыть артисты треки игнор рекомендации волна'
+					) && (
+						<div className={`${CARD_CLS} p-5`}>
+							<BlacklistSettingsCard />
 						</div>
 					)}
 

@@ -82,6 +82,32 @@ export default function App() {
 			e.preventDefault();
 			setShowPalette(true);
 			setTimeout(() => inputRef.current?.focus(), 0);
+			return;
+		}
+
+		// Queue Undo / Redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y) outside text inputs
+		if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+			const target = e.target as HTMLElement | null;
+			const isEditable =
+				target?.tagName === 'INPUT' ||
+				target?.tagName === 'TEXTAREA' ||
+				target?.tagName === 'SELECT' ||
+				Boolean(target?.isContentEditable);
+			if (isEditable) return;
+
+			if (e.code === 'KeyZ' && !e.shiftKey) {
+				const st = usePlayerStore.getState();
+				if (st.queueUndoStack.length > 0) {
+					e.preventDefault();
+					st.undoQueue();
+				}
+			} else if ((e.code === 'KeyZ' && e.shiftKey) || (e.code === 'KeyY' && !e.shiftKey)) {
+				const st = usePlayerStore.getState();
+				if (st.queueRedoStack.length > 0) {
+					e.preventDefault();
+					st.redoQueue();
+				}
+			}
 		}
 	}, []);
 

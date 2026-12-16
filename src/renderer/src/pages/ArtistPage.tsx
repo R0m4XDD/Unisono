@@ -19,9 +19,15 @@ import {
 	Headphones,
 	UserPlus,
 	UserCheck,
+	Ban,
 } from 'lucide-react';
 import usePlayerStore, { Track } from '../store/playerStore';
 import { useFollowedArtistsStore } from '../store/followedArtistsStore';
+import {
+	useBlacklistStore,
+	isArtistBlacklisted,
+	normalizeBlacklistText,
+} from '../store/blacklistStore';
 import { useLibraryStore } from '@renderer/store/libraryStore';
 import { useEffectiveLayout } from '@renderer/store/themeStore';
 import { unisono, ArtistProfile } from '../unisono';
@@ -186,6 +192,14 @@ export function ArtistPage(): React.ReactElement {
 		if (!target) return false;
 		return followedArtists.some(a => a.id === target);
 	}, [followedArtists, profile?.name, artistQuery]);
+	const blacklistedArtists = useBlacklistStore(s => s.artists);
+	const hideArtist = useBlacklistStore(s => s.hideArtist);
+	const unhideArtist = useBlacklistStore(s => s.unhideArtist);
+	const isBlacklisted = useMemo(() => {
+		const target = (profile?.name || artistQuery).trim();
+		if (!target) return false;
+		return isArtistBlacklisted(target, { artists: blacklistedArtists, tracks: [] });
+	}, [blacklistedArtists, profile?.name, artistQuery]);
 
 	const refreshPlaylists = useCallback(async () => {
 		try {
@@ -642,6 +656,31 @@ export function ArtistPage(): React.ReactElement {
 								>
 									{isFollowed ? <UserCheck size={14} /> : <UserPlus size={14} />}
 									<span>{isFollowed ? 'Вы подписаны' : 'Подписаться'}</span>
+								</button>
+
+								<button
+									type="button"
+									onClick={() => {
+										if (isBlacklisted) {
+											unhideArtist(normalizeBlacklistText(profile.name));
+										} else {
+											hideArtist(profile.name);
+										}
+									}}
+									className={cn(
+										'inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-semibold border transition-all',
+										isBlacklisted
+											? 'bg-rose-500/20 border-rose-500/60 text-rose-300 hover:bg-rose-500/30'
+											: 'bg-card/60 border-border/50 text-muted-foreground hover:text-rose-300 hover:border-rose-500/40'
+									)}
+									title={
+										isBlacklisted
+											? 'Вернуть артиста в поиск, Волну и рекомендации'
+											: 'Скрыть артиста из поиска, Волны и рекомендаций'
+									}
+								>
+									<Ban size={13} />
+									<span>{isBlacklisted ? 'Скрыт' : 'Скрыть артиста'}</span>
 								</button>
 
 								<button

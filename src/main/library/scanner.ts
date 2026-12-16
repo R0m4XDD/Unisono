@@ -2,6 +2,7 @@ import { parseFile } from 'music-metadata';
 import {
 	addFolder as addFolderToDb,
 	upsertTrack,
+	removeTrack,
 	getFolders as getDbFolders,
 	removeFolder as removeFolderFromDb,
 	searchTracks as searchTracksDb,
@@ -39,7 +40,7 @@ export interface ScanProgress {
 	total: number;
 }
 
-const SUPPORTED_EXTENSIONS = new Set([
+export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
 	'.mp3',
 	'.flac',
 	'.wav',
@@ -50,7 +51,29 @@ const SUPPORTED_EXTENSIONS = new Set([
 	'.wma',
 ]);
 
+export function isSupportedAudioFile(filePath: string): boolean {
+	const ext = path.extname(filePath).toLowerCase();
+	return SUPPORTED_AUDIO_EXTENSIONS.has(ext);
+}
+
+export function normalizeFsPath(p: string): string {
+	return path.resolve(p).toLowerCase();
+}
+
+export function isPathInsideFolder(filePath: string, folderPath: string): boolean {
+	const normFile = normalizeFsPath(filePath);
+	const normFolder = normalizeFsPath(folderPath);
+	const prefix = normFolder.endsWith(path.sep) ? normFolder : `${normFolder}${path.sep}`;
+	return normFile.startsWith(prefix);
+}
+
 export function addFolder(folderPath: string): Folder {
+	const existing = getDbFolders().find(
+		f => normalizeFsPath(f.path) === normalizeFsPath(folderPath)
+	);
+	if (existing) {
+		return existing;
+	}
 	const id = crypto.randomUUID();
 	const now = new Date().toISOString();
 	addFolderToDb({ id, path: folderPath, addedAt: now });
@@ -116,19 +139,87 @@ export async function scanFolder(
 	return result;
 }
 
+export interface IncrementalSyncResult {
+	folderPath: string;
+	added: number;
+	removed: number;
+	errors: string[];
+}
+
+export async function syncFolderIncremental(folderPath: string): Promise<IncrementalSyncResult> {
+	const result: IncrementalSyncResult = {
+		folderPath,
+		added: 0,
+		removed: 0,
+		errors: [],
+	};
+
+	if (!fs.existsSync(folderPath)) {
+		return result;
+	}
+
+	const diskFiles = listAudioFiles(folderPath);
+	const diskPathMap = new Map<string, string>();
+	for (const filePath of diskFiles) {
+		diskPathMap.set(normalizeFsPath(filePath), filePath);
+	}
+
+	const dbTracks = getDbTracks().filter(
+		t =>
+			Boolean(t.filePath && t.filePath.trim().length > 0) &&
+			isPathInsideFolder(t.filePath, folderPath)
+	);
+	const existingNormPaths = new Set<string>();
+
+	for (const track of dbTracks) {
+		const norm = normalizeFsPath(track.filePath);
+		if (!diskPathMap.has(norm) && !fs.existsSync(track.filePath)) {
+			removeTrack(track.id);
+			result.removed++;
+		} else {
+			existingNormPaths.add(norm);
+		}
+	}
+
+	const now = new Date().toISOString();
+	for (const [normPath, filePath] of diskPathMap.entries()) {
+		if (existingNormPaths.has(normPath)) continue;
+		try {
+			const stat = fs.statSync(filePath);
+			// Skip zero-byte files that may still be copying
+			if (!stat.isFile() || stat.size === 0) continue;
+			const track = await parseTrack(filePath, now);
+			if (track) {
+				upsertTrack(track);
+				result.added++;
+			}
+		} catch (error) {
+			result.errors.push(
+				`Failed to parse ${filePath}: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	}
+
+	return result;
+}
+
 function countAudioFiles(dir: string): number {
 	if (!fs.existsSync(dir)) return 0;
 
 	let count = 0;
-	const entries = fs.readdirSync(dir, { withFileTypes: true });
+	let entries: fs.Dirent[] = [];
+	try {
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return 0;
+	}
 
 	for (const entry of entries) {
 		const fullPath = path.join(dir, entry.name);
 		if (entry.isDirectory()) {
 			count += countAudioFiles(fullPath);
 		} else if (entry.isFile()) {
-			const ext = path.extname(entry.name).toLowerCase();
-			if (SUPPORTED_EXTENSIONS.has(ext)) {
+			if (isSupportedAudioFile(entry.name)) {
 				count++;
 			}
 		}
@@ -141,15 +232,19 @@ function listAudioFiles(dir: string): string[] {
 	if (!fs.existsSync(dir)) return [];
 
 	const files: string[] = [];
-	const entries = fs.readdirSync(dir, { withFileTypes: true });
+	let entries: fs.Dirent[] = [];
+	try {
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
 
 	for (const entry of entries) {
 		const fullPath = path.join(dir, entry.name);
 		if (entry.isDirectory()) {
 			files.push(...listAudioFiles(fullPath));
 		} else if (entry.isFile()) {
-			const ext = path.extname(entry.name).toLowerCase();
-			if (SUPPORTED_EXTENSIONS.has(ext)) {
+			if (isSupportedAudioFile(entry.name)) {
 				files.push(fullPath);
 			}
 		}
@@ -166,7 +261,6 @@ async function parseTrack(filePath: string, addedAt: string): Promise<Track | nu
 		const title = common.title || path.basename(filePath, path.extname(filePath));
 		const artist = common.artist || 'Unknown Artist';
 		const album = common.album;
-		const duration = Math.floor((metadata.format?.duration || 0) * 1000);
 		const bitrate = metadata.format?.bitrate ? Math.floor(metadata.format.bitrate) : undefined;
 
 		const coverDataUrl =
@@ -181,11 +275,18 @@ async function parseTrack(filePath: string, addedAt: string): Promise<Track | nu
 			title,
 			artist,
 			album,
-			duration,
+			duration: Math.round(metadata.format?.duration || 0),
 			filePath,
 			coverDataUrl: coverDataUrl ?? null,
 			bitrate: bitrate ?? null,
 			addedAt,
+			sources: [
+				{
+					providerId: 'local',
+					trackId: id,
+					quality: bitrate ? `${Math.round(bitrate / 1000)}kbps` : undefined,
+				},
+			],
 		};
 	} catch (error) {
 		throw error;

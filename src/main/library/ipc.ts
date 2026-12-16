@@ -1,4 +1,4 @@
-import { ipcMain, dialog, session } from 'electron';
+import { ipcMain, dialog, session, BrowserWindow } from 'electron';
 import { translateAndRomanizeLyrics } from '../providers/LyricsTranslationService';
 import {
 	closeDb,
@@ -34,6 +34,7 @@ import {
 	getTrackByUrl,
 	dbTrackToTrack,
 } from './scanner';
+import { folderWatcher } from './folderWatcher';
 import { UnifiedTrack, TrackSource, ProviderId } from '../../shared/types';
 import { fetchLyrics, searchTracksByLyrics } from '../providers/LyricsProvider';
 import { getProviderRegistry } from '../providers/ProviderRegistry';
@@ -79,6 +80,8 @@ export function registerLibraryHandlers(): void {
 
 		const folderPath = result.filePaths[0];
 		const folder = addFolder(folderPath);
+		folderWatcher.refreshWatchers();
+		void folderWatcher.syncSingleFolder(folderPath);
 		return { ok: true, folder };
 	});
 
@@ -88,8 +91,30 @@ export function registerLibraryHandlers(): void {
 
 	ipcMain.handle('unisono:library:removeFolder', async (_event, folderPath: string) => {
 		const removed = removeFolder(folderPath);
+		folderWatcher.refreshWatchers();
 		return { ok: removed };
 	});
+
+	ipcMain.handle('unisono:library:getWatchStatus', async () => {
+		return folderWatcher.getStatus();
+	});
+
+	ipcMain.handle('unisono:library:setWatchEnabled', async (_event, enabled: boolean) => {
+		return folderWatcher.setEnabled(Boolean(enabled));
+	});
+
+	ipcMain.handle('unisono:library:syncAllFolders', async () => {
+		return folderWatcher.syncAllFolders();
+	});
+
+	folderWatcher.onUpdate(ev => {
+		for (const win of BrowserWindow.getAllWindows()) {
+			if (!win.isDestroyed()) {
+				win.webContents.send('unisono:library:updated', ev);
+			}
+		}
+	});
+	folderWatcher.start();
 
 	ipcMain.handle('unisono:library:scanFolder', async (_event, folderPath: string) => {
 		try {
@@ -113,9 +138,20 @@ export function registerLibraryHandlers(): void {
 				artist: t.artist,
 				album: t.album ?? undefined,
 				duration: t.duration,
+				url: `unisono-media://${t.filePath}`,
+				artwork: t.coverDataUrl ?? undefined,
 				coverDataUrl: t.coverDataUrl ?? undefined,
 				filePath: t.filePath || undefined,
-				sources: t.sources || [],
+				sources:
+					t.sources && t.sources.length > 0
+						? t.sources
+						: [
+								{
+									providerId: 'local',
+									trackId: t.id,
+									quality: t.bitrate ? `${Math.round(t.bitrate / 1000)}kbps` : undefined,
+								},
+							],
 				addedAt: t.addedAt,
 				bitrate: t.bitrate,
 			}));

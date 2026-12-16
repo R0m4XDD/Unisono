@@ -179,6 +179,19 @@ export interface ArtistProfile {
 	totalDurationSec: number;
 }
 
+export interface WatchFoldersStatus {
+	enabled: boolean;
+	watchedFolders: string[];
+	lastEventAt: number | null;
+}
+
+export interface WatchFoldersUpdateEvent {
+	folderPath: string;
+	added: number;
+	removed: number;
+	timestamp: number;
+}
+
 // Define the full API type
 interface UnisonoAPI {
 	getInfo: () => Promise<{ name: string; version: string; platform: string; arch: string }>;
@@ -239,6 +252,10 @@ interface UnisonoAPI {
 		getTracks: () => Promise<Track[]>;
 		searchTracks: (query: string) => Promise<Track[]>;
 		deleteTrack: (trackId: string) => Promise<{ ok: boolean; error?: string }>;
+		getWatchStatus?: () => Promise<WatchFoldersStatus>;
+		setWatchEnabled?: (enabled: boolean) => Promise<WatchFoldersStatus>;
+		syncAllFolders?: () => Promise<{ totalAdded: number; totalRemoved: number }>;
+		onUpdated?: (cb: (ev: WatchFoldersUpdateEvent) => void) => () => void;
 	};
 	providers: {
 		list: () => Promise<
@@ -602,6 +619,16 @@ export const unisono = {
 		getTracks: () => getAPI().library.getTracks(),
 		searchTracks: (query: string) => getAPI().library.searchTracks(query),
 		deleteTrack: (trackId: string) => getAPI().library.deleteTrack(trackId),
+		getWatchStatus: (): Promise<WatchFoldersStatus> =>
+			getAPI().library.getWatchStatus?.() ??
+			Promise.resolve({ enabled: false, watchedFolders: [], lastEventAt: null }),
+		setWatchEnabled: (enabled: boolean): Promise<WatchFoldersStatus> =>
+			getAPI().library.setWatchEnabled?.(enabled) ??
+			Promise.resolve({ enabled: false, watchedFolders: [], lastEventAt: null }),
+		syncAllFolders: (): Promise<{ totalAdded: number; totalRemoved: number }> =>
+			getAPI().library.syncAllFolders?.() ?? Promise.resolve({ totalAdded: 0, totalRemoved: 0 }),
+		onUpdated: (cb: (ev: WatchFoldersUpdateEvent) => void): (() => void) =>
+			getAPI().library.onUpdated?.(cb) ?? (() => undefined),
 	},
 	discord: {
 		update: (payload: {
@@ -762,16 +789,16 @@ export const unisono = {
 	updater: {
 		getConfig: (): Promise<UpdaterConfigState> =>
 			getAPI().updater?.getConfig() ??
-			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.7' }),
+			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.8' }),
 		setConfig: (partial: { repo?: string; autoCheck?: boolean }): Promise<UpdaterConfigState> =>
 			getAPI().updater?.setConfig(partial) ??
-			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.7' }),
+			Promise.resolve({ repo: 'R0m4XDD/Unisono', autoCheck: true, currentVersion: '1.6.8' }),
 		check: (): Promise<UpdateCheckResult> =>
 			getAPI().updater?.check() ??
 			Promise.resolve({
 				configured: true,
 				repo: 'R0m4XDD/Unisono',
-				currentVersion: '1.6.7',
+				currentVersion: '1.6.8',
 				latestVersion: null,
 				hasUpdate: false,
 				releaseName: null,

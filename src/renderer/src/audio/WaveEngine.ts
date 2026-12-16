@@ -1,6 +1,7 @@
 import { Track } from './PlayerEngine';
 import { unisono } from '../unisono';
 import { UnifiedTrack, WaveMode } from '../../../shared/types';
+import { useBlacklistStore, isTrackBlacklisted } from '../store/blacklistStore';
 
 export type WaveFeedbackType = 'complete' | 'early_skip' | 'like' | 'dislike';
 
@@ -304,6 +305,7 @@ export class WaveEngine {
 		);
 
 		const seenCandidateIds = new Set<string>();
+		const blacklistSnapshot = useBlacklistStore.getState();
 		const scored: Array<{ track: UnifiedTrack; score: number; artistKey: string }> = [];
 
 		for (const item of rawCandidates) {
@@ -312,6 +314,7 @@ export class WaveEngine {
 			seenCandidateIds.add(t.id);
 
 			if (dislikedSet.has(t.id)) continue;
+			if (isTrackBlacklisted(t, blacklistSnapshot)) continue;
 			if (queueIdSet.has(t.id) || sessionPlayedIds.has(t.id)) continue;
 			if (isLongMixOrNoise(t)) continue;
 
@@ -389,6 +392,7 @@ export class WaveEngine {
 			for (const item of rawCandidates) {
 				const t = item.track;
 				if (!t || !t.id || dislikedSet.has(t.id) || queueIdSet.has(t.id)) continue;
+				if (isTrackBlacklisted(t, blacklistSnapshot)) continue;
 				const hasOnline = (t.sources ?? []).some(s => ONLINE_PROVIDERS.has(s.providerId));
 				if (!hasOnline) continue;
 				picked.push(unifiedToWaveTrack(t));

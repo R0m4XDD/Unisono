@@ -250,6 +250,41 @@ contextBridge.exposeInMainWorld('unisono', {
 			return ipcRenderer.invoke('unisono:library:getTracks');
 		},
 
+		getWatchStatus: async (): Promise<{
+			enabled: boolean;
+			watchedFolders: string[];
+			lastEventAt: number | null;
+		}> => {
+			return ipcRenderer.invoke('unisono:library:getWatchStatus');
+		},
+
+		setWatchEnabled: async (
+			enabled: boolean
+		): Promise<{
+			enabled: boolean;
+			watchedFolders: string[];
+			lastEventAt: number | null;
+		}> => {
+			return ipcRenderer.invoke('unisono:library:setWatchEnabled', enabled);
+		},
+
+		syncAllFolders: async (): Promise<{ totalAdded: number; totalRemoved: number }> => {
+			return ipcRenderer.invoke('unisono:library:syncAllFolders');
+		},
+
+		onUpdated: (
+			cb: (event: { folderPath: string; added: number; removed: number; timestamp: number }) => void
+		) => {
+			const listener = (
+				_event: Electron.IpcRendererEvent,
+				payload: { folderPath: string; added: number; removed: number; timestamp: number }
+			) => cb(payload);
+			ipcRenderer.on('unisono:library:updated', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:library:updated', listener);
+			};
+		},
+
 		searchTracks: async (query: string): Promise<Track[]> => {
 			return ipcRenderer.invoke('unisono:library:searchTracks', query);
 		},

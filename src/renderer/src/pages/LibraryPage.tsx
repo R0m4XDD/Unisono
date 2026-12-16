@@ -1,8 +1,19 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Music, FolderPlus, Search, Trash2, Clock, Play, Trash } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+	Music,
+	FolderPlus,
+	Search,
+	Trash2,
+	Clock,
+	Play,
+	Trash,
+	RefreshCw,
+	Eye,
+	EyeOff,
+} from 'lucide-react';
 import { cn } from '../lib/utils';
 import usePlayerStore, { Track } from '../store/playerStore';
-import { unisono } from '../unisono';
+import { unisono, type WatchFoldersStatus } from '../unisono';
 import { Folder } from '../../../shared/types';
 
 type ViewMode = 'tracks' | 'albums' | 'artists';
@@ -21,9 +32,13 @@ function formatDuration(seconds: number | undefined): string {
 	return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-// Check if track is local (has source === 'local' or file:// URL)
+// Check if track is local (has source === 'local' or local media URL)
 function isLocalTrack(track: Track): boolean {
-	return !!track.sources?.some(s => s.providerId === 'local') || !!track.url?.startsWith('file://');
+	return (
+		Boolean(track.sources?.some(s => s.providerId === 'local')) ||
+		Boolean(track.url?.startsWith('file://')) ||
+		Boolean(track.url?.startsWith('unisono-media://'))
+	);
 }
 
 export function LibraryPage() {
@@ -36,32 +51,53 @@ export function LibraryPage() {
 	} | null>(null);
 	const [folders, setFolders] = useState<Folder[]>([]);
 	const [tracks, setTracks] = useState<Track[]>([]);
+	const [watchStatus, setWatchStatus] = useState<WatchFoldersStatus>({
+		enabled: true,
+		watchedFolders: [],
+		lastEventAt: null,
+	});
+	const [syncingAll, setSyncingAll] = useState(false);
+	const [watchNotice, setWatchNotice] = useState<string | null>(null);
 
 	const setQueue = usePlayerStore(s => s.setQueue);
 	const currentTrack = usePlayerStore(s => s.currentTrack);
 
-	// Load folders and tracks
-	useEffect(() => {
-		const loadLibrary = async () => {
-			try {
-				const data = await unisono.library.getFolders();
-				setFolders(data);
-			} catch (e) {
-				console.error('Failed to load folders:', e);
-			}
-
-			try {
-				const tracksData = await unisono.library.getTracks();
-				// Filter to only local tracks - strictly check for local source and existing file
-				const localTracks = tracksData.filter(isLocalTrack);
-				setTracks(localTracks);
-			} catch (e) {
-				console.error('Failed to load tracks:', e);
-			}
-		};
-
-		loadLibrary();
+	const reloadLibrary = useCallback(async () => {
+		try {
+			const [foldersData, tracksData, statusData] = await Promise.all([
+				unisono.library.getFolders(),
+				unisono.library.getTracks(),
+				unisono.library.getWatchStatus(),
+			]);
+			setFolders(foldersData);
+			setTracks(tracksData.filter(isLocalTrack));
+			setWatchStatus(statusData);
+		} catch (e) {
+			console.error('Failed to load library:', e);
+		}
 	}, []);
+
+	// Load folders, tracks and subscribe to Watch Folders events
+	useEffect(() => {
+		void reloadLibrary();
+		let hideTimer: number | undefined;
+		const unsub = unisono.library.onUpdated(ev => {
+			void reloadLibrary();
+			const folderName = ev.folderPath.split(/[\\/]/).filter(Boolean).pop() || ev.folderPath;
+			const parts: string[] = [];
+			if (ev.added > 0) parts.push(`+${ev.added} новых`);
+			if (ev.removed > 0) parts.push(`−${ev.removed} удалено`);
+			if (parts.length > 0) {
+				setWatchNotice(`Папка «${folderName}»: ${parts.join(', ')}`);
+				if (hideTimer) window.clearTimeout(hideTimer);
+				hideTimer = window.setTimeout(() => setWatchNotice(null), 5000);
+			}
+		});
+		return () => {
+			unsub();
+			if (hideTimer) window.clearTimeout(hideTimer);
+		};
+	}, [reloadLibrary]);
 
 	// Computed collections - only from local tracks
 	const albums: AlbumView[] = useMemo(() => {
@@ -104,7 +140,45 @@ export function LibraryPage() {
 		const result = await unisono.library.selectFolder();
 		if (result.ok && result.folder) {
 			const folder: Folder = result.folder;
-			setFolders(prev => [...prev, folder]);
+			setFolders(prev =>
+				prev.some(f => f.path.toLowerCase() === folder.path.toLowerCase())
+					? prev
+					: [...prev, folder]
+			);
+			const status = await unisono.library.getWatchStatus();
+			setWatchStatus(status);
+		}
+	};
+
+	const handleToggleWatchFolders = async () => {
+		try {
+			const next = await unisono.library.setWatchEnabled(!watchStatus.enabled);
+			setWatchStatus(next);
+		} catch (e) {
+			console.error('Failed to toggle watch folders:', e);
+		}
+	};
+
+	const handleSyncAllFolders = async () => {
+		if (syncingAll) return;
+		setSyncingAll(true);
+		try {
+			const res = await unisono.library.syncAllFolders();
+			await reloadLibrary();
+			if (res.totalAdded > 0 || res.totalRemoved > 0) {
+				const parts: string[] = [];
+				if (res.totalAdded > 0) parts.push(`+${res.totalAdded} новых`);
+				if (res.totalRemoved > 0) parts.push(`−${res.totalRemoved} удалено`);
+				setWatchNotice(`Синхронизация завершена: ${parts.join(', ')}`);
+				window.setTimeout(() => setWatchNotice(null), 5000);
+			} else {
+				setWatchNotice('Новых файлов в отслеживаемых папках не найдено');
+				window.setTimeout(() => setWatchNotice(null), 3500);
+			}
+		} catch (e) {
+			console.error('Failed to sync folders:', e);
+		} finally {
+			setSyncingAll(false);
 		}
 	};
 
@@ -180,8 +254,59 @@ export function LibraryPage() {
 				</div>
 
 				{/* Folders section */}
-				<div className="mb-6">
-					<h2 className="text-sm font-medium text-foreground mb-2">Папки</h2>
+				<div className="mb-6 space-y-2.5">
+					<div className="flex items-center justify-between gap-2 flex-wrap">
+						<div className="flex items-center gap-2">
+							<h2 className="text-sm font-medium text-foreground">Папки (Watch Folders)</h2>
+							<span
+								className={cn(
+									'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border',
+									watchStatus.enabled
+										? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+										: 'bg-muted/60 text-muted-foreground border-border/60'
+								)}
+							>
+								<span
+									className={cn(
+										'w-1.5 h-1.5 rounded-full',
+										watchStatus.enabled ? 'bg-emerald-400 animate-pulse' : 'bg-muted-foreground'
+									)}
+								/>
+								{watchStatus.enabled ? 'Автоотслеживание вкл' : 'Автоотслеживание выкл'}
+							</span>
+						</div>
+
+						<div className="flex items-center gap-1.5">
+							<button
+								type="button"
+								onClick={() => void handleToggleWatchFolders()}
+								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border border-border/60 bg-background/60 text-foreground/85 hover:text-foreground hover:border-accent/50 transition-colors"
+								title="Автоматически подхватывать новые аудиофайлы при добавлении в папки"
+							>
+								{watchStatus.enabled ? <Eye size={13} /> : <EyeOff size={13} />}
+								<span>{watchStatus.enabled ? 'Отслеживать' : 'Включить слежение'}</span>
+							</button>
+							{folders.length > 0 && (
+								<button
+									type="button"
+									onClick={() => void handleSyncAllFolders()}
+									disabled={syncingAll}
+									className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border border-border/60 bg-background/60 text-foreground/85 hover:text-foreground hover:border-accent/50 transition-colors disabled:opacity-50"
+									title="Быстро проверить все папки на новые и удалённые файлы"
+								>
+									<RefreshCw size={13} className={syncingAll ? 'animate-spin' : undefined} />
+									<span>Проверить сейчас</span>
+								</button>
+							)}
+						</div>
+					</div>
+
+					{watchNotice && (
+						<div className="px-3 py-2 rounded-xl bg-accent/15 border border-accent/40 text-xs text-foreground">
+							{watchNotice}
+						</div>
+					)}
+
 					{folders.length > 0 ? (
 						<div className="flex flex-wrap gap-2">
 							{folders.map(folder => (

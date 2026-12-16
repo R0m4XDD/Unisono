@@ -17,10 +17,13 @@ import {
 	ArrowUpNarrowWide,
 	ArrowDownWideNarrow,
 	Waves,
+	Undo2,
+	Redo2,
 } from 'lucide-react';
 import { cn } from '@renderer/lib/utils';
 import usePlayerStore, { Track } from '@renderer/store/playerStore';
 import { KaraokeDisplay } from '../KaraokeDisplay';
+import { BlacklistMenuButton } from '../BlacklistMenuButton';
 import { MiniEqualizer } from '../ui/MiniEqualizer';
 import { unisono } from '../../unisono';
 import { getTrackBpm } from '../../audio/bpmAnalyzer';
@@ -60,9 +63,15 @@ export function RightPanel({ collapsed, onToggle }: { collapsed: boolean; onTogg
 	const clearQueue = usePlayerStore(s => s.clearQueue);
 	const reorderQueue = usePlayerStore(s => s.reorderQueue);
 	const sortQueueByBpm = usePlayerStore(s => s.sortQueueByBpm);
+	const undoQueue = usePlayerStore(s => s.undoQueue);
+	const redoQueue = usePlayerStore(s => s.redoQueue);
+	const pruneBlacklistedFromQueue = usePlayerStore(s => s.pruneBlacklistedFromQueue);
+	const queueUndoStack = usePlayerStore(s => s.queueUndoStack);
+	const queueRedoStack = usePlayerStore(s => s.queueRedoStack);
 	const togglePinTrack = usePlayerStore(s => s.togglePinTrack);
 	const playQueueIndex = usePlayerStore(s => s.playQueueIndex);
 	const play = usePlayerStore(s => s.play);
+	const nextTrack = usePlayerStore(s => s.nextTrack);
 	const dislikeCurrentTrack = usePlayerStore(s => s.dislikeCurrentTrack);
 	const notifyTrackLiked = usePlayerStore(s => s.notifyTrackLiked);
 
@@ -384,6 +393,16 @@ export function RightPanel({ collapsed, onToggle }: { collapsed: boolean; onTogg
 											</p>
 										</div>
 										<div className="flex items-center gap-1 shrink-0 pt-0.5">
+											<BlacklistMenuButton
+												track={currentTrack}
+												openDirection="down"
+												iconSize={15}
+												className="p-2 rounded-full"
+												onHidden={() => {
+													pruneBlacklistedFromQueue();
+													void nextTrack('manual');
+												}}
+											/>
 											<button
 												onClick={() => void dislikeCurrentTrack()}
 												className="p-2 rounded-full hover:bg-muted/60 text-muted-foreground hover:text-foreground transition-colors"
@@ -612,18 +631,48 @@ export function RightPanel({ collapsed, onToggle }: { collapsed: boolean; onTogg
 								<span className="text-[11px] font-medium text-muted-foreground pl-1">
 									В очереди: <strong className="text-foreground">{queue.length}</strong>
 								</span>
-								<button
-									type="button"
-									onClick={() => {
-										clearQueue();
-										setLastBpmSort(null);
-									}}
-									className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium text-red-400 bg-red-500/10 border border-red-500/25 hover:bg-red-500/20 transition-colors"
-									title="Удалить всю очередь разом"
-								>
-									<Trash2 size={11} />
-									<span>Очистить всё</span>
-								</button>
+								<div className="flex items-center gap-1">
+									<button
+										type="button"
+										disabled={queueUndoStack.length === 0}
+										onClick={() => undoQueue()}
+										className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/70 disabled:opacity-30 transition-colors"
+										title={
+											queueUndoStack.length > 0
+												? `Отменить: ${queueUndoStack[queueUndoStack.length - 1].label} (Ctrl+Z)`
+												: 'Нечего отменять (Ctrl+Z)'
+										}
+										aria-label="Отменить изменение очереди"
+									>
+										<Undo2 size={13} />
+									</button>
+									<button
+										type="button"
+										disabled={queueRedoStack.length === 0}
+										onClick={() => redoQueue()}
+										className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/70 disabled:opacity-30 transition-colors"
+										title={
+											queueRedoStack.length > 0
+												? `Повторить: ${queueRedoStack[queueRedoStack.length - 1].label} (Ctrl+Shift+Z)`
+												: 'Нечего повторять (Ctrl+Shift+Z)'
+										}
+										aria-label="Повторить изменение очереди"
+									>
+										<Redo2 size={13} />
+									</button>
+									<button
+										type="button"
+										onClick={() => {
+											clearQueue();
+											setLastBpmSort(null);
+										}}
+										className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-medium text-red-400 bg-red-500/10 border border-red-500/25 hover:bg-red-500/20 transition-colors"
+										title="Удалить всю очередь разом (можно вернуть по Ctrl+Z)"
+									>
+										<Trash2 size={11} />
+										<span>Очистить всё</span>
+									</button>
+								</div>
 							</div>
 							{queue.length > 2 && (
 								<div className="flex items-center justify-between gap-1 px-1.5 py-1.5 rounded-xl bg-muted/35 border border-border/45">
@@ -814,8 +863,18 @@ export function RightPanel({ collapsed, onToggle }: { collapsed: boolean; onTogg
 					)}
 
 					{activeTab === 'queue' && queue.length === 0 && (
-						<div className="text-center py-12 text-muted-foreground text-sm">
+						<div className="text-center py-12 px-4 text-muted-foreground text-sm space-y-3">
 							<p>Очередь пуста</p>
+							{queueUndoStack.length > 0 && (
+								<button
+									type="button"
+									onClick={() => undoQueue()}
+									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent/15 border border-accent/45 text-accent text-xs font-semibold hover:bg-accent/25 transition-colors"
+								>
+									<Undo2 size={13} />
+									<span>Вернуть очередь (Ctrl+Z)</span>
+								</button>
+							)}
 						</div>
 					)}
 

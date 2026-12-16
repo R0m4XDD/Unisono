@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { useFollowedArtistsStore } from '../store/followedArtistsStore';
 import { useListeningStatsStore } from '../store/listeningStatsStore';
+import {
+	useBlacklistStore,
+	isArtistBlacklisted,
+	isTrackBlacklisted,
+} from '../store/blacklistStore';
 import usePlayerStore, { type Track } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import type { RecentHistoryTrack } from '../lib/recentHistory';
@@ -98,6 +103,8 @@ export function MadeForYouSection({
 }): React.ReactElement | null {
 	const followedArtists = useFollowedArtistsStore(s => s.artists);
 	const statsEvents = useListeningStatsStore(s => s.events);
+	const blacklistedArtists = useBlacklistStore(s => s.artists);
+	const blacklistedTracks = useBlacklistStore(s => s.tracks);
 	const playFromList = usePlayerStore(s => s.playFromList);
 	const loadPlaylists = useLibraryStore(s => s.loadPlaylists);
 
@@ -109,10 +116,12 @@ export function MadeForYouSection({
 
 	// Derive top artists & most-replayed tracks from listening stats + recent history + favorites + follows
 	const tasteSignals = useMemo(() => {
+		const blacklistState = { artists: blacklistedArtists, tracks: blacklistedTracks };
 		const artistCounts = new Map<string, { name: string; score: number; cover?: string }>();
 		const bumpArtist = (raw: string, weight: number, cover?: string): void => {
 			const clean = raw.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0].trim();
 			if (!clean || clean.toLowerCase() === 'unknown artist') return;
+			if (isArtistBlacklisted(clean, blacklistState)) return;
 			const key = clean.toLowerCase();
 			const prev = artistCounts.get(key);
 			if (prev) {
@@ -162,20 +171,25 @@ export function MadeForYouSection({
 		const repeatTracks = [...playCounts.values()]
 			.sort((a, b) => b.count - a.count)
 			.map(x => x.track)
+			.filter(t => !isTrackBlacklisted(t, blacklistState))
 			.slice(0, 20);
 
-		const recentAsTracks: Track[] = recentTracks.map(r => ({
-			id: r.id,
-			title: r.title,
-			artist: r.artist,
-			album: r.album,
-			duration: r.duration,
-			url: r.url,
-			artwork: r.artwork,
-			sources: r.sources,
-		}));
+		const recentAsTracks: Track[] = recentTracks
+			.map(r => ({
+				id: r.id,
+				title: r.title,
+				artist: r.artist,
+				album: r.album,
+				duration: r.duration,
+				url: r.url,
+				artwork: r.artwork,
+				sources: r.sources,
+			}))
+			.filter(t => !isTrackBlacklisted(t, blacklistState));
 
-		const favAsTracks: Track[] = favorites.map(unifiedToPlayerTrack);
+		const favAsTracks: Track[] = favorites
+			.map(unifiedToPlayerTrack)
+			.filter(t => !isTrackBlacklisted(t, blacklistState));
 
 		return {
 			rankedArtists,
@@ -183,7 +197,14 @@ export function MadeForYouSection({
 			recentAsTracks,
 			favAsTracks,
 		};
-	}, [followedArtists, statsEvents, recentTracks, favorites]);
+	}, [
+		followedArtists,
+		statsEvents,
+		recentTracks,
+		favorites,
+		blacklistedArtists,
+		blacklistedTracks,
+	]);
 
 	const mixes = useMemo<MadeForYouMixDef[]>(() => {
 		const { rankedArtists, repeatTracks, recentAsTracks, favAsTracks } = tasteSignals;
@@ -368,6 +389,10 @@ export function MadeForYouSection({
 						pool.length >= 4 ? pool : [...relatedBucket, ...mix.localPool]
 					).slice(0, 24);
 				}
+
+				// Filter out any blacklisted tracks/artists before caching
+				const blState = useBlacklistStore.getState();
+				gathered = gathered.filter(t => !isTrackBlacklisted(t, blState));
 
 				// Light shuffle for freshness (except On Repeat which stays ranked)
 				if (mix.id !== 'on-repeat' && gathered.length > 2) {

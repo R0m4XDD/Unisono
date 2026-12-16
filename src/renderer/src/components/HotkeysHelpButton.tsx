@@ -24,6 +24,8 @@ const GLOBAL_HOTKEYS: HotkeyRow[] = [
 const APP_HOTKEYS: HotkeyRow[] = [
 	{ keys: ['Space'], label: 'Пауза / Воспроизведение' },
 	{ keys: ['Ctrl', 'K'], label: 'Быстрый поиск и команды' },
+	{ keys: ['Ctrl', 'Z'], label: 'Отменить изменение очереди (Undo)' },
+	{ keys: ['Ctrl', 'Shift', 'Z'], label: 'Повторить изменение очереди (Redo)' },
 	{ keys: ['Ctrl', 'Shift', 'E'], label: 'Включить / выключить Eco-режим (0% GPU)' },
 	{ keys: ['Esc'], label: 'Выйти из Focus Mode / закрыть окно' },
 ];

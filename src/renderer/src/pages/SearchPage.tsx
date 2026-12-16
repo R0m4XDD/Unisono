@@ -23,6 +23,12 @@ import { formatTime } from '../components/layout/PlayerBar';
 import { unisono, type LyricsSearchHit } from '../unisono';
 import { cn } from '../lib/utils';
 import { ArtistLinks } from '../components/ArtistLinks';
+import { BlacklistMenuButton } from '../components/BlacklistMenuButton';
+import {
+	useBlacklistStore,
+	isTrackBlacklisted,
+	isArtistBlacklisted,
+} from '../store/blacklistStore';
 
 const QUICK_TAGS = [
 	{ tag: 'rock', label: 'Rock' },
@@ -393,6 +399,7 @@ function SearchTrackRow({
 				)}
 
 				<div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100 transition-opacity">
+					<BlacklistMenuButton track={track} openDirection="up" />
 					<PlaylistDropdownButton
 						track={track}
 						playlists={playlists}
@@ -500,22 +507,37 @@ export function SearchPage() {
 		...providerTabs,
 	];
 
-	const filteredResults = useMemo(() => {
-		return results.filter(track => {
+	const blacklistedArtists = useBlacklistStore(s => s.artists);
+	const blacklistedTracks = useBlacklistStore(s => s.tracks);
+
+	const { filteredResults, hiddenByBlacklistCount } = useMemo(() => {
+		const bl = { artists: blacklistedArtists, tracks: blacklistedTracks };
+		let hidden = 0;
+		const visible: UnifiedTrack[] = [];
+		for (const track of results) {
 			const sources = track.sources ?? [];
-			if (filterMode === 'all') {
-				return sources.some(source => source.providerId !== 'local');
+			const matchesProvider =
+				filterMode === 'all'
+					? sources.some(source => source.providerId !== 'local')
+					: sources.some(source => source.providerId === filterMode);
+			if (!matchesProvider) continue;
+			if (isTrackBlacklisted(track, bl)) {
+				hidden += 1;
+				continue;
 			}
-			return sources.some(source => source.providerId === filterMode);
-		});
-	}, [results, filterMode]);
+			visible.push(track);
+		}
+		return { filteredResults: visible, hiddenByBlacklistCount: hidden };
+	}, [results, filterMode, blacklistedArtists, blacklistedTracks]);
 
 	const mergedArtists = useMemo(() => {
+		const bl = { artists: blacklistedArtists, tracks: blacklistedTracks };
 		const qNorm = query.trim().toLowerCase().replace(/^#/, '');
 		if (qNorm.length < 2) return [] as ArtistHit[];
 
 		const map = new Map<string, ArtistHit>();
 		for (const a of artistResults) {
+			if (isArtistBlacklisted(a.name, bl)) continue;
 			const key = a.name
 				.trim()
 				.toLowerCase()
@@ -586,7 +608,7 @@ export function SearchPage() {
 				return (b.fans ?? 0) - (a.fans ?? 0);
 			})
 			.slice(0, 8);
-	}, [artistResults, filteredResults, query]);
+	}, [artistResults, filteredResults, query, blacklistedArtists, blacklistedTracks]);
 
 	const renderArtistsSection = () => {
 		if (mergedArtists.length === 0) return null;
@@ -966,9 +988,19 @@ export function SearchPage() {
 							</button>
 						);
 					})}
-					{filteredResults.length > 0 && !isLoading && (
+					{!isLoading && (filteredResults.length > 0 || hiddenByBlacklistCount > 0) && (
 						<span className="ml-auto text-[11px] text-muted-foreground hidden sm:inline shrink-0 pl-2">
 							Найдено: {filteredResults.length}
+							{hiddenByBlacklistCount > 0 && (
+								<button
+									type="button"
+									onClick={() => navigate('/settings')}
+									className="ml-2 text-rose-400/90 hover:underline"
+									title="Управление скрытыми артистами и треками в Настройках"
+								>
+									· скрыто: {hiddenByBlacklistCount}
+								</button>
+							)}
 						</span>
 					)}
 				</div>

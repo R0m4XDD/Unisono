@@ -14,6 +14,7 @@ import os from 'os';
 import { readFileSync, writeFileSync } from 'fs';
 import { WindowState } from '../shared/types';
 import { registerLibraryHandlers, setupMediaProtocol } from './library/ipc';
+import { folderWatcher } from './library/folderWatcher';
 import { isDbAvailable } from './db';
 import { initProviders } from './providers/ProviderRegistry';
 import { startStreamProxy, stopStreamProxy } from './proxy/streamProxy';
@@ -755,6 +756,7 @@ function registerIpcHandlers(): void {
 let isShuttingDown = false;
 
 function cleanupAuxiliaryAndServices(): void {
+	folderWatcher.stop();
 	if (hudHideTimer) {
 		clearTimeout(hudHideTimer);
 		hudHideTimer = null;
