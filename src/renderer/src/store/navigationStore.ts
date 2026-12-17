@@ -39,11 +39,19 @@ function saveTabs(tabs: QuickTab[]): void {
 }
 
 export function resolveRouteTitle(
-	pathname: string,
+	fullPath: string,
 	playlists: Array<{ id: string; name: string }> = []
 ): string {
+	const [pathnameRaw, searchRaw = ''] = fullPath.split('?');
+	const pathname = pathnameRaw || '/';
+	const params = new URLSearchParams(searchRaw);
+
 	if (pathname === '/' || pathname === '') return 'Главная';
-	if (pathname.startsWith('/search')) return 'Поиск';
+	if (pathname.startsWith('/search')) {
+		const q = params.get('q')?.trim();
+		if (q) return `Поиск: ${q}`;
+		return 'Поиск';
+	}
 	if (pathname.startsWith('/library')) return 'Медиатека';
 	if (pathname.startsWith('/settings')) return 'Настройки';
 	if (pathname.startsWith('/stats')) return 'Статистика';
@@ -93,9 +101,20 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
 
 	recordVisit: rawPath => {
 		const path = rawPath || '/';
-		if (path === '/focus') return;
+		const basePath = path.split('?')[0];
+		if (basePath === '/focus') return;
+
 		const { history, historyIndex } = get();
-		if (history[historyIndex] === path) return;
+		const currentEntry = history[historyIndex] ?? '';
+		if (currentEntry === path) return;
+
+		// Не засоряем историю при наборе букв в строке поиска — обновляем текущий шаг
+		if (currentEntry.split('?')[0] === '/search' && basePath === '/search') {
+			const nextHistory = [...history];
+			nextHistory[historyIndex] = path;
+			set({ history: nextHistory });
+			return;
+		}
 
 		const nextHistory = history.slice(0, historyIndex + 1);
 		nextHistory.push(path);
@@ -133,7 +152,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
 
 	pinTab: (rawPath, rawTitle) => {
 		const path = rawPath || '/';
-		if (path === '/focus') return;
+		if (path.split('?')[0] === '/focus') return;
 		const title = rawTitle.trim() || resolveRouteTitle(path);
 		const current = get().tabs;
 		const existing = current.find(t => t.path === path);

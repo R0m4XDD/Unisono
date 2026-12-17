@@ -83,6 +83,10 @@ export function ProfilesSettingsCard(): React.ReactElement {
 			<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
 				{allProfiles.map(profile => {
 					const isActive = profile.id === activeProfileId;
+					const volumeLabel =
+						typeof profile.snapshot.volume === 'number'
+							? `Громк. ${Math.round(profile.snapshot.volume * 100)}%`
+							: 'Громк. текущая';
 					return (
 						<div
 							key={profile.id}
@@ -115,7 +119,7 @@ export function ProfilesSettingsCard(): React.ReactElement {
 										{profile.description}
 									</p>
 									<p className="text-[10px] text-foreground/55 mt-1 font-mono">
-										Громк. {Math.round(profile.snapshot.volume * 100)}%
+										{volumeLabel}
 										{profile.snapshot.manualEcoMode ? ' • Eco' : ''}
 										{profile.snapshot.eq.enabled ? ' • EQ' : ''}
 									</p>

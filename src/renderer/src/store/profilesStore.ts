@@ -29,7 +29,7 @@ export interface UnisonoProfileSnapshot {
 		preservePitch: boolean;
 	};
 	manualEcoMode: boolean;
-	volume: number;
+	volume?: number;
 	volumeStepPercent?: number;
 }
 
@@ -57,7 +57,7 @@ export const BUILTIN_PROFILES: UnisonoProfile[] = [
 	{
 		id: 'builtin-gaming',
 		name: 'Игры',
-		description: 'Eco-режим (0% GPU), громкость 45%, чистый звук без эффектов',
+		description: 'Eco-режим (0% GPU), чистый звук без эффектов',
 		icon: 'gamepad',
 		isBuiltIn: true,
 		snapshot: {
@@ -81,13 +81,12 @@ export const BUILTIN_PROFILES: UnisonoProfile[] = [
 				preservePitch: true,
 			},
 			manualEcoMode: true,
-			volume: 0.45,
 		},
 	},
 	{
 		id: 'builtin-night',
 		name: 'Ночь',
-		description: 'Мягкий ночной звук, ночной EQ, громкость 35%',
+		description: 'Мягкий ночной звук, ночной EQ и автонормализация',
 		icon: 'moon',
 		isBuiltIn: true,
 		snapshot: {
@@ -111,13 +110,12 @@ export const BUILTIN_PROFILES: UnisonoProfile[] = [
 				preservePitch: true,
 			},
 			manualEcoMode: false,
-			volume: 0.35,
 		},
 	},
 	{
 		id: 'builtin-work',
 		name: 'Работа',
-		description: 'Ровный фоновый звук, автонормализация, громкость 55%',
+		description: 'Ровный фоновый звук и автонормализация',
 		icon: 'briefcase',
 		isBuiltIn: true,
 		snapshot: {
@@ -141,13 +139,12 @@ export const BUILTIN_PROFILES: UnisonoProfile[] = [
 				preservePitch: true,
 			},
 			manualEcoMode: false,
-			volume: 0.55,
 		},
 	},
 	{
 		id: 'builtin-audiophile',
 		name: 'Аудиофил',
-		description: 'Flat + лимитер, без DSP-примесей, Eco выкл, громкость 80%',
+		description: 'Flat + лимитер, без DSP-примесей, Eco выкл',
 		icon: 'headphones',
 		isBuiltIn: true,
 		snapshot: {
@@ -171,7 +168,6 @@ export const BUILTIN_PROFILES: UnisonoProfile[] = [
 				preservePitch: true,
 			},
 			manualEcoMode: false,
-			volume: 0.8,
 		},
 	},
 ];
@@ -272,9 +268,11 @@ export function applyProfileSnapshot(snapshot: UnisonoProfileSnapshot): void {
 		studio.setVolumeStepPercent(snapshot.volumeStepPercent);
 	}
 
-	const player = usePlayerStore.getState();
-	const clampedVol = Math.max(0, Math.min(1, snapshot.volume));
-	player.setVolume(clampedVol);
+	if (typeof snapshot.volume === 'number') {
+		const player = usePlayerStore.getState();
+		const clampedVol = Math.max(0, Math.min(1, snapshot.volume));
+		player.setVolume(clampedVol);
+	}
 }
 
 interface ProfilesStoreState {

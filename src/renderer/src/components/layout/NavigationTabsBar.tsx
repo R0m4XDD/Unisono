@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Pin, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pin, Search, X } from 'lucide-react';
 import { useNavigationStore, resolveRouteTitle } from '@renderer/store/navigationStore';
 import { useLibraryStore } from '@renderer/store/libraryStore';
 import { cn } from '@renderer/lib/utils';
@@ -19,11 +19,14 @@ export function NavigationTabsBar(): React.ReactElement | null {
 	const pinTab = useNavigationStore(s => s.pinTab);
 	const unpinTab = useNavigationStore(s => s.unpinTab);
 
-	const currentPath = location.pathname || '/';
+	const basePath = location.pathname || '/';
+	const currentPath = `${basePath}${location.search || ''}`;
 	const currentTitle = resolveRouteTitle(currentPath, playlists);
 	const canBack = historyIndex > 0;
 	const canForward = historyIndex < history.length - 1;
 	const currentPinned = tabs.some(t => t.path === currentPath);
+	const isSearchQuery =
+		basePath === '/search' && Boolean(new URLSearchParams(location.search).get('q')?.trim());
 
 	useEffect(() => {
 		recordVisit(currentPath);
@@ -79,7 +82,7 @@ export function NavigationTabsBar(): React.ReactElement | null {
 		};
 	}, [handleBack, handleForward]);
 
-	if (currentPath === '/focus') return null;
+	if (basePath === '/focus') return null;
 
 	return (
 		<div className="flex items-center gap-2 px-3 py-1.5 border-b border-border/40 bg-card/55 backdrop-blur-md shrink-0 min-h-[38px]">
@@ -116,11 +119,13 @@ export function NavigationTabsBar(): React.ReactElement | null {
 				) : (
 					tabs.map(tab => {
 						const active = tab.path === currentPath;
+						const isTabSearch = tab.path.startsWith('/search?');
+						const displayLabel = isTabSearch ? tab.title.replace(/^Поиск:\s*/i, '') : tab.title;
 						return (
 							<div
 								key={tab.id}
 								className={cn(
-									'group inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg text-xs border transition-colors shrink-0 max-w-[170px]',
+									'group inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg text-xs border transition-colors shrink-0 max-w-[220px]',
 									active
 										? 'bg-accent/20 border-accent/45 text-foreground font-medium'
 										: 'bg-background/50 border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/60'
@@ -129,10 +134,11 @@ export function NavigationTabsBar(): React.ReactElement | null {
 								<button
 									type="button"
 									onClick={() => navigate(tab.path)}
-									className="truncate text-left"
+									className="inline-flex items-center gap-1.5 min-w-0 text-left"
 									title={tab.title}
 								>
-									{tab.title}
+									{isTabSearch && <Search size={11} className="shrink-0 opacity-75" />}
+									<span className="truncate">{displayLabel}</span>
 								</button>
 								<button
 									type="button"
@@ -140,7 +146,7 @@ export function NavigationTabsBar(): React.ReactElement | null {
 										e.stopPropagation();
 										unpinTab(tab.id);
 									}}
-									className="p-0.5 rounded hover:bg-white/15 text-muted-foreground hover:text-foreground opacity-65 group-hover:opacity-100 transition-opacity"
+									className="p-0.5 rounded hover:bg-white/15 text-muted-foreground hover:text-foreground opacity-65 group-hover:opacity-100 transition-opacity shrink-0"
 									aria-label={`Закрыть вкладку ${tab.title}`}
 								>
 									<X size={11} />
@@ -151,7 +157,7 @@ export function NavigationTabsBar(): React.ReactElement | null {
 				)}
 			</div>
 
-			{/* Закрепить / открепить текущую страницу */}
+			{/* Закрепить / открепить текущую страницу или поисковый запрос */}
 			<button
 				type="button"
 				onClick={() => {
@@ -166,12 +172,16 @@ export function NavigationTabsBar(): React.ReactElement | null {
 				)}
 				title={
 					currentPinned
-						? 'Убрать страницу из быстрых вкладок'
-						: 'Закрепить текущую страницу как вкладку'
+						? 'Убрать из быстрых вкладок'
+						: isSearchQuery
+							? `Закрепить запрос «${currentTitle.replace(/^Поиск:\s*/i, '')}»`
+							: 'Закрепить текущую страницу как вкладку'
 				}
 			>
 				<Pin size={11} className={cn(currentPinned && 'fill-current')} />
-				<span className="hidden md:inline">{currentPinned ? 'Вкладка' : 'Закрепить'}</span>
+				<span className="hidden md:inline">
+					{currentPinned ? 'Закреплено' : isSearchQuery ? 'Закрепить запрос' : 'Закрепить'}
+				</span>
 			</button>
 		</div>
 	);
