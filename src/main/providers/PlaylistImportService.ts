@@ -8,14 +8,29 @@ export interface ImportedUrlResult {
 	kind: 'track' | 'playlist';
 	source: 'youtube' | 'soundcloud' | 'spotify';
 	name: string;
+	cover?: string;
 	tracks: UnifiedTrack[];
 }
+
+export interface ImportUrlProgressEvent {
+	importId?: string;
+	phase: 'fetching' | 'resolving' | 'saving' | 'done' | 'error';
+	source: 'youtube' | 'soundcloud' | 'spotify';
+	playlistName?: string;
+	cover?: string;
+	current: number;
+	total: number;
+	trackTitle?: string;
+	message?: string;
+}
+
+export type ImportProgressCallback = (event: ImportUrlProgressEvent) => void;
 
 const REQUEST_TIMEOUT_MS = 6000;
 const SEARCH_RESOLVE_TIMEOUT_MS = 5500;
 const MAX_YT_PLAYLIST_TRACKS = 50;
 const MAX_SC_PLAYLIST_TRACKS = 50;
-const MAX_SPOTIFY_PLAYLIST_TRACKS = 25;
+const MAX_SPOTIFY_PLAYLIST_TRACKS = 60;
 const SPOTIFY_RESOLVE_BATCH_SIZE = 5;
 
 const BROWSER_UA =
@@ -68,34 +83,99 @@ function extractTokens(raw: string): string[] {
 		.filter(t => t.length >= 2);
 }
 
+const VARIANT_RULES: Array<{ key: string; re: RegExp }> = [
+	{ key: 'speedup', re: /\b(?:speed\s*up|sped\s*up|speedup|spedup|fast\s*version)\b|ускор/i },
+	{ key: 'slowed', re: /\b(?:slowed|slow\s*down|reverb|slow\s*\+\s*reverb)\b|замедл/i },
+	{ key: 'nightcore', re: /\b(?:nightcore|daycore|anti[-\s]?nightcore)\b/i },
+	{ key: 'remix', re: /\b(?:remix|rmx|bootleg|flip|mashup|megamix|vip\s*mix)\b|ремикс/i },
+	{ key: 'pitch', re: /\b(?:pitched|8d|16d|bass\s*boost(?:ed)?|chopped|screwed)\b/i },
+	{ key: 'live', re: /\b(?:live|concert|unplugged|tiny\s*desk)\b|концерт|лайв/i },
+	{
+		key: 'cover',
+		re: /\b(?:cover|tribute|karaoke|instrumental|acapella|a\s*capella)\b|кавер|минус|караоке/i,
+	},
+	{
+		key: 'snippet',
+		re: /\b(?:snippet|teaser|preview|demo|loop|1\s*hour|10\s*hours)\b|сниппет|тизер/i,
+	},
+];
+
+const EXTRA_VERSION_RE = /\b(?:v\d+|edit|mix|version|ver\.?)\b/i;
+
 function pickBestSearchMatch(
 	candidates: UnifiedTrack[],
 	targetTitle: string,
-	targetArtist: string
+	targetArtist: string,
+	targetDurationSec = 0
 ): UnifiedTrack | null {
 	if (candidates.length === 0) return null;
 
 	const titleTokens = extractTokens(targetTitle);
+	const titleTokenSet = new Set(titleTokens);
 	const artistTokens = extractTokens(targetArtist);
+	const artistTokenSet = new Set(artistTokens);
+
 	let best: UnifiedTrack = candidates[0];
 	let bestScore = -Infinity;
 
 	for (const candidate of candidates) {
-		const candTitleTokens = new Set(extractTokens(candidate.title));
-		const candAllTokens = new Set(
+		const candTitleTokens = extractTokens(candidate.title);
+		const candTitleSet = new Set(candTitleTokens);
+		const candAllSet = new Set(
 			extractTokens(`${candidate.title} ${(candidate.artists ?? []).join(' ')}`)
 		);
 
-		const titleHits = titleTokens.filter(t => candTitleTokens.has(t)).length;
+		const titleHits = titleTokens.filter(t => candTitleSet.has(t)).length;
 		const titleRatio = titleTokens.length > 0 ? titleHits / titleTokens.length : 0.5;
 
-		const artistHits = artistTokens.filter(t => candAllTokens.has(t)).length;
+		const artistHits = artistTokens.filter(t => candAllSet.has(t)).length;
 		const artistRatio = artistTokens.length > 0 ? artistHits / artistTokens.length : 0.5;
 
 		const hasDirectStream = candidate.sources.some(
 			s => s.providerId === 'ytmusic' || s.providerId === 'soundcloud'
 		);
-		const score = titleRatio * 60 + artistRatio * 35 + (hasDirectStream ? 5 : 0);
+
+		// Штраф за Speed Up / Slowed / Nightcore / Remix / Cover и т.п., если в оригинале их не было
+		let variantScore = 0;
+		for (const rule of VARIANT_RULES) {
+			const targetHas = rule.re.test(targetTitle);
+			const candHas = rule.re.test(candidate.title);
+			if (!targetHas && candHas) {
+				variantScore -= 90;
+			} else if (targetHas && candHas) {
+				variantScore += 25;
+			} else if (targetHas && !candHas) {
+				variantScore -= 25;
+			}
+		}
+
+		// Штраф за лишние пометки вроде v2 / edit, если в оригинале их нет
+		if (!EXTRA_VERSION_RE.test(targetTitle) && EXTRA_VERSION_RE.test(candidate.title)) {
+			variantScore -= 25;
+		}
+
+		// Небольшой штраф за лишние слова в названии кандидата
+		const extraTitleTokens = candTitleTokens.filter(
+			t => !titleTokenSet.has(t) && !artistTokenSet.has(t)
+		).length;
+		const extraPenalty = Math.min(20, extraTitleTokens * 4);
+
+		// Бонус/штраф по длительности (ускоренные и замедленные версии сильно расходятся по секундам)
+		let durationScore = 0;
+		if (targetDurationSec > 20 && candidate.duration > 20) {
+			const diff = Math.abs(candidate.duration - targetDurationSec);
+			if (diff <= 6) durationScore = 22;
+			else if (diff <= 14) durationScore = 10;
+			else if (diff >= 22) durationScore = -35;
+		}
+
+		const score =
+			titleRatio * 60 +
+			artistRatio * 35 +
+			(hasDirectStream ? 15 : 0) +
+			variantScore +
+			durationScore -
+			extraPenalty;
 
 		if (score > bestScore) {
 			bestScore = score;
@@ -214,6 +294,34 @@ function collectByKey(node: unknown, targetKey: string, out: JsonObject[], depth
 	}
 }
 
+function extractYtPlaylistCover(data: JsonObject): string | undefined {
+	const headerCandidates = [
+		findFirstByKey(data, 'musicDetailHeaderRenderer'),
+		findFirstByKey(data, 'musicResponsiveHeaderRenderer'),
+		findFirstByKey(data, 'playlistHeaderRenderer'),
+		findFirstByKey(data, 'microformatDataRenderer'),
+	];
+	for (const header of headerCandidates) {
+		const h = asRecord(header);
+		if (!h) continue;
+		const thumbs = asArray(
+			asRecord(asRecord(h['thumbnail'])?.['croppedSquareThumbnailRenderer'])?.['thumbnail']
+				? asRecord(
+						asRecord(asRecord(h['thumbnail'])?.['croppedSquareThumbnailRenderer'])?.['thumbnail']
+					)?.['thumbnails']
+				: asRecord(asRecord(h['thumbnail'])?.['musicThumbnailRenderer'])?.['thumbnail']
+					? asRecord(
+							asRecord(asRecord(h['thumbnail'])?.['musicThumbnailRenderer'])?.['thumbnail']
+						)?.['thumbnails']
+					: asRecord(h['thumbnail'])?.['thumbnails']
+		);
+		const last = asRecord(thumbs[thumbs.length - 1]);
+		const url = upgradeGoogleThumbnail(asString(last?.['url']));
+		if (url) return url;
+	}
+	return undefined;
+}
+
 function extractYtPlaylistTitle(data: JsonObject): string {
 	const headerCandidates = [
 		findFirstByKey(data, 'musicDetailHeaderRenderer'),
@@ -319,7 +427,17 @@ function parseYtPlaylistVideoRenderer(item: JsonObject): UnifiedTrack | null {
 	};
 }
 
-async function importYouTubePlaylist(listId: string): Promise<ImportedUrlResult | null> {
+async function importYouTubePlaylist(
+	listId: string,
+	onProgress?: ImportProgressCallback
+): Promise<ImportedUrlResult | null> {
+	onProgress?.({
+		phase: 'fetching',
+		source: 'youtube',
+		current: 0,
+		total: 0,
+		message: 'Загружаем плейлист YouTube...',
+	});
 	const browseId = listId.startsWith('VL') ? listId : `VL${listId}`;
 	const raw = await fetchJson('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false', {
 		method: 'POST',
@@ -373,10 +491,21 @@ async function importYouTubePlaylist(listId: string): Promise<ImportedUrlResult 
 
 	if (tracks.length === 0) return null;
 
+	const playlistName = extractYtPlaylistTitle(data);
+	const cover = extractYtPlaylistCover(data) || tracks.find(t => t.cover)?.cover;
+	onProgress?.({
+		phase: 'resolving',
+		source: 'youtube',
+		playlistName,
+		cover,
+		current: tracks.length,
+		total: tracks.length,
+	});
 	return {
 		kind: 'playlist',
 		source: 'youtube',
-		name: extractYtPlaylistTitle(data),
+		name: playlistName,
+		cover,
 		tracks,
 	};
 }
@@ -450,16 +579,71 @@ function getSpotifyEmbedEntity(nextData: JsonObject): JsonObject | null {
 	return asRecord(data?.['entity']);
 }
 
+function pickLargestImageUrl(sourcesRaw: unknown): string | undefined {
+	const list = asArray(sourcesRaw);
+	let bestUrl = '';
+	let bestW = -1;
+	for (const itemRaw of list) {
+		const item = asRecord(itemRaw);
+		const url = asString(item?.['url']);
+		if (!url) continue;
+		const w = asNumber(item?.['width']);
+		if (w >= bestW) {
+			bestW = w;
+			bestUrl = url;
+		}
+	}
+	return bestUrl || undefined;
+}
+
+function extractSpotifyCoverFromEmbed(entity: JsonObject, html: string): string | undefined {
+	const coverArt = asRecord(entity['coverArt']);
+	const fromCoverArt = pickLargestImageUrl(coverArt?.['sources']);
+	if (fromCoverArt) return fromCoverArt;
+
+	const visualIdentity = asRecord(entity['visualIdentity']);
+	const fromVisual = pickLargestImageUrl(visualIdentity?.['image']);
+	if (fromVisual) return fromVisual;
+
+	const fromImages = pickLargestImageUrl(entity['images']);
+	if (fromImages) return fromImages;
+
+	const ogMatch =
+		html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+		html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
+	if (ogMatch?.[1]) return ogMatch[1].trim();
+
+	return undefined;
+}
+
 async function importSpotifyPlaylist(
 	playlistId: string,
-	registry: ProviderRegistry
+	registry: ProviderRegistry,
+	onProgress?: ImportProgressCallback,
+	collectionKind: 'playlist' | 'album' = 'playlist'
 ): Promise<ImportedUrlResult | null> {
-	const html = await fetchText(`https://open.spotify.com/embed/playlist/${playlistId}`, {
-		headers: {
-			'User-Agent': BROWSER_UA,
-			Accept: 'text/html,application/xhtml+xml',
-		},
+	onProgress?.({
+		phase: 'fetching',
+		source: 'spotify',
+		current: 0,
+		total: 0,
+		message: 'Читаем плейлист Spotify...',
 	});
+
+	const canonicalUrl = `https://open.spotify.com/${collectionKind}/${playlistId}`;
+	const oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(canonicalUrl)}`;
+
+	const [html, oembedRaw] = await Promise.all([
+		fetchText(`https://open.spotify.com/embed/${collectionKind}/${playlistId}`, {
+			headers: {
+				'User-Agent': BROWSER_UA,
+				Accept: 'text/html,application/xhtml+xml',
+			},
+		}),
+		fetchJson(oembedUrl, {
+			headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+		}),
+	]);
 	if (!html) return null;
 
 	const nextData = parseNextDataFromHtml(html);
@@ -468,24 +652,42 @@ async function importSpotifyPlaylist(
 	const entity = getSpotifyEmbedEntity(nextData);
 	if (!entity) return null;
 
-	const playlistName = asString(entity['name']) || 'Spotify Playlist';
+	const oembed = asRecord(oembedRaw);
+	const playlistName =
+		asString(entity['name']) || asString(oembed?.['title']) || 'Spotify Playlist';
+	const spotifyCover =
+		extractSpotifyCoverFromEmbed(entity, html) || asString(oembed?.['thumbnail_url']) || undefined;
+
 	const rawTrackList = asArray(entity['trackList']);
 	if (rawTrackList.length === 0) return null;
 
-	const items: Array<{ title: string; artist: string }> = [];
+	const items: Array<{ title: string; artist: string; durationSec: number }> = [];
 	for (const entryRaw of rawTrackList) {
 		const entry = asRecord(entryRaw);
 		const title = asString(entry?.['title']);
 		const subtitle = asString(entry?.['subtitle']);
 		if (!title) continue;
-		items.push({ title, artist: subtitle });
+		const durationMs = asNumber(entry?.['duration']);
+		const durationSec = durationMs > 1000 ? Math.round(durationMs / 1000) : Math.round(durationMs);
+		items.push({ title, artist: subtitle, durationSec });
 		if (items.length >= MAX_SPOTIFY_PLAYLIST_TRACKS) break;
 	}
 
 	if (items.length === 0) return null;
 
+	onProgress?.({
+		phase: 'resolving',
+		source: 'spotify',
+		playlistName,
+		cover: spotifyCover,
+		current: 0,
+		total: items.length,
+		message: `Найдено треков: ${items.length}`,
+	});
+
 	const tracks: UnifiedTrack[] = [];
 	const seenIds = new Set<string>();
+	let processedCount = 0;
 
 	for (let i = 0; i < items.length; i += SPOTIFY_RESOLVE_BATCH_SIZE) {
 		const batch = items.slice(i, i + SPOTIFY_RESOLVE_BATCH_SIZE);
@@ -493,7 +695,18 @@ async function importSpotifyPlaylist(
 			batch.map(async item => {
 				const query = item.artist ? `${item.artist} - ${item.title}` : item.title;
 				const results = await searchWithTimeout(registry, query);
-				return pickBestSearchMatch(results, item.title, item.artist);
+				const best = pickBestSearchMatch(results, item.title, item.artist, item.durationSec);
+				processedCount += 1;
+				onProgress?.({
+					phase: 'resolving',
+					source: 'spotify',
+					playlistName,
+					cover: spotifyCover,
+					current: processedCount,
+					total: items.length,
+					trackTitle: item.artist ? `${item.artist} — ${item.title}` : item.title,
+				});
+				return best;
 			})
 		);
 
@@ -510,6 +723,7 @@ async function importSpotifyPlaylist(
 		kind: 'playlist',
 		source: 'spotify',
 		name: playlistName,
+		cover: spotifyCover || tracks.find(t => t.cover)?.cover,
 		tracks,
 	};
 }
@@ -621,7 +835,8 @@ function mapSoundCloudTrack(item: JsonObject): UnifiedTrack | null {
 
 async function importSoundCloudViaResolve(
 	rawUrl: string,
-	clientId: string
+	clientId: string,
+	onProgress?: ImportProgressCallback
 ): Promise<ImportedUrlResult | null> {
 	const resolveUrl = `https://api-v2.soundcloud.com/resolve?url=${encodeURIComponent(rawUrl)}&client_id=${encodeURIComponent(clientId)}`;
 	const resolvedRaw = await fetchJson(resolveUrl, {
@@ -676,10 +891,23 @@ async function importSoundCloudViaResolve(
 		}
 
 		if (tracks.length === 0) return null;
+		const rawArt = asString(resolved['artwork_url']);
+		const scCover =
+			(rawArt ? rawArt.replace('-large', '-t500x500') : undefined) ||
+			tracks.find(t => t.cover)?.cover;
+		onProgress?.({
+			phase: 'resolving',
+			source: 'soundcloud',
+			playlistName,
+			cover: scCover,
+			current: tracks.length,
+			total: tracks.length,
+		});
 		return {
 			kind: 'playlist',
 			source: 'soundcloud',
 			name: playlistName,
+			cover: scCover,
 			tracks,
 		};
 	}
@@ -689,11 +917,12 @@ async function importSoundCloudViaResolve(
 
 async function importSoundCloudUrl(
 	rawUrl: string,
-	registry: ProviderRegistry
+	registry: ProviderRegistry,
+	onProgress?: ImportProgressCallback
 ): Promise<ImportedUrlResult | null> {
 	const cachedClientId = readCachedSoundCloudClientId();
 	if (cachedClientId) {
-		const resolved = await importSoundCloudViaResolve(rawUrl, cachedClientId);
+		const resolved = await importSoundCloudViaResolve(rawUrl, cachedClientId, onProgress);
 		if (resolved) return resolved;
 	}
 
@@ -735,7 +964,8 @@ async function importSoundCloudUrl(
 
 export async function importMusicUrl(
 	rawUrl: string,
-	registry: ProviderRegistry
+	registry: ProviderRegistry,
+	onProgress?: ImportProgressCallback
 ): Promise<ImportedUrlResult | null> {
 	try {
 		const trimmed = rawUrl.trim();
@@ -765,7 +995,7 @@ export async function importMusicUrl(
 			const videoId = extractYouTubeVideoId(parsed);
 
 			if (listId) {
-				const playlistResult = await importYouTubePlaylist(listId);
+				const playlistResult = await importYouTubePlaylist(listId, onProgress);
 				if (playlistResult) return playlistResult;
 			}
 			if (videoId) {
@@ -776,11 +1006,12 @@ export async function importMusicUrl(
 
 		// 2. Spotify
 		if (host === 'open.spotify.com' || host === 'play.spotify.com') {
-			const playlistMatch = parsed.pathname.match(
-				/^(?:\/intl-[a-z-]+)?\/playlist\/([a-zA-Z0-9]+)/i
+			const collectionMatch = parsed.pathname.match(
+				/^(?:\/intl-[a-z-]+)?\/(playlist|album)\/([a-zA-Z0-9]+)/i
 			);
-			if (playlistMatch?.[1]) {
-				return await importSpotifyPlaylist(playlistMatch[1], registry);
+			if (collectionMatch?.[1] && collectionMatch?.[2]) {
+				const colKind = collectionMatch[1].toLowerCase() === 'album' ? 'album' : 'playlist';
+				return await importSpotifyPlaylist(collectionMatch[2], registry, onProgress, colKind);
 			}
 
 			const trackMatch = parsed.pathname.match(/^(?:\/intl-[a-z-]+)?\/track\/([a-zA-Z0-9]+)/i);
@@ -797,7 +1028,7 @@ export async function importMusicUrl(
 			host === 'm.soundcloud.com' ||
 			host === 'on.soundcloud.com'
 		) {
-			return await importSoundCloudUrl(trimmed, registry);
+			return await importSoundCloudUrl(trimmed, registry, onProgress);
 		}
 
 		return null;

@@ -1014,55 +1014,466 @@ async function fetchSpotifyListenersWithTrack(
 	}
 }
 
+export interface ArtistProfileHint {
+	trackTitle?: string;
+	source?: string;
+	sourceTrackId?: string;
+	providerArtistId?: string;
+}
+
+interface ScApiUser {
+	id?: number;
+	username?: string;
+	avatar_url?: string;
+	followers_count?: number;
+	track_count?: number;
+}
+
+interface ScApiTrack {
+	id?: number;
+	title?: string;
+	duration?: number;
+	artwork_url?: string;
+	permalink_url?: string;
+	playback_count?: number;
+	user?: ScApiUser;
+}
+
+interface SoundCloudArtistCatalog {
+	user?: {
+		id: number;
+		username: string;
+		picture?: string;
+		fans?: number;
+	};
+	tracks: UnifiedTrack[];
+	matchedHintTrack: boolean;
+	exactUserResolved: boolean;
+	hasCyrillicTracks: boolean;
+}
+
+function mapScTrackToUnified(t: ScApiTrack, fallbackArtist: string): UnifiedTrack | null {
+	if (!t.id || !t.title) return null;
+	const rawArt = t.artwork_url || t.user?.avatar_url || '';
+	const cover =
+		rawArt && !rawArt.includes('default_avatar')
+			? rawArt.replace(/-large\./, '-t500x500.')
+			: undefined;
+	const trackId = String(t.id);
+	return {
+		id: `soundcloud:${t.id}`,
+		providerId: 'soundcloud',
+		title: t.title,
+		artists: [t.user?.username || fallbackArtist],
+		duration: Math.round((t.duration ?? 0) / 1000),
+		cover,
+		playCount:
+			typeof t.playback_count === 'number' && t.playback_count >= 100
+				? t.playback_count
+				: undefined,
+		sources: [{ providerId: 'soundcloud', trackId, quality: 'high' }],
+	};
+}
+
+function extractNumericId(raw?: string): string | null {
+	if (!raw) return null;
+	const cleaned = raw.trim().replace(/^(?:soundcloud:|sc_|deezer:|dz_|spotify:|sp_)/i, '');
+	return /^\d+$/.test(cleaned) ? cleaned : null;
+}
+
+async function fetchScUserCatalogByUser(
+	user: ScApiUser,
+	clientId: string,
+	artistName: string,
+	hintTitleKey: string,
+	targetNorm: string,
+	exactTrack?: ScApiTrack
+): Promise<SoundCloudArtistCatalog | null> {
+	if (!user.id) return null;
+	const res = await fetchJson<{ collection?: ScApiTrack[] }>(
+		`https://api-v2.soundcloud.com/users/${user.id}/tracks?client_id=${encodeURIComponent(clientId)}&limit=50`,
+		4500
+	);
+	const rawItems = (res?.collection ?? []).filter(t => t.id && t.title);
+	if (exactTrack?.id && !rawItems.some(t => t.id === exactTrack.id)) {
+		rawItems.unshift(exactTrack);
+	}
+
+	let matchedHint = Boolean(exactTrack);
+	let cyrCount = 0;
+	for (const item of rawItems) {
+		const tk = normalizeArtistTitleKey(item.title || '', targetNorm);
+		if (
+			hintTitleKey &&
+			tk &&
+			(tk === hintTitleKey || tk.includes(hintTitleKey) || hintTitleKey.includes(tk))
+		) {
+			matchedHint = true;
+		}
+		if (CYRILLIC_RE.test(item.title || '')) cyrCount++;
+	}
+
+	const tracks = rawItems
+		.map(item => mapScTrackToUnified(item, user.username || artistName))
+		.filter((t): t is UnifiedTrack => Boolean(t));
+
+	const rawAvatar = user.avatar_url || '';
+	const picture =
+		rawAvatar && !rawAvatar.includes('default_avatar')
+			? rawAvatar.replace(/-large\./, '-t500x500.')
+			: undefined;
+
+	return {
+		user: {
+			id: user.id,
+			username: (user.username || artistName).trim(),
+			picture,
+			fans: typeof user.followers_count === 'number' ? user.followers_count : undefined,
+		},
+		tracks,
+		matchedHintTrack: matchedHint,
+		exactUserResolved: true,
+		hasCyrillicTracks: cyrCount > 0,
+	};
+}
+
+async function fetchSoundCloudArtistCatalog(
+	artistName: string,
+	hint?: ArtistProfileHint,
+	hintIsCyrillic?: boolean
+): Promise<SoundCloudArtistCatalog> {
+	const empty: SoundCloudArtistCatalog = {
+		tracks: [],
+		matchedHintTrack: false,
+		exactUserResolved: false,
+		hasCyrillicTracks: false,
+	};
+	try {
+		const clientId = await getSoundCloudClientId();
+		if (!clientId) return empty;
+
+		const targetNorm = normalizeStr(artistName);
+		const targetCompact = targetNorm.replace(/\s+/g, '');
+		const hintTrackTitle = (hint?.trackTitle || '').trim();
+		const hintKey = hintTrackTitle ? normalizeArtistTitleKey(hintTrackTitle, targetNorm) : '';
+		const hintSource = (hint?.source || '').toLowerCase();
+
+		// 1. Самый точный путь: прямой artistId с карточки поиска SoundCloud
+		if (hintSource === 'soundcloud' && hint?.providerArtistId) {
+			const uid = extractNumericId(hint.providerArtistId);
+			if (uid) {
+				const user = await fetchJson<ScApiUser>(
+					`https://api-v2.soundcloud.com/users/${uid}?client_id=${encodeURIComponent(clientId)}`,
+					4000
+				);
+				if (user?.id) {
+					const cat = await fetchScUserCatalogByUser(
+						user,
+						clientId,
+						artistName,
+						hintKey,
+						targetNorm
+					);
+					if (cat) return cat;
+				}
+			}
+		}
+
+		// 2. Второй по точности путь: прямой trackId (или permalink URL) из SoundCloud-трека
+		const rawTrackId = (hint?.sourceTrackId || '').trim();
+		const looksLikeScTrack =
+			hintSource === 'soundcloud' ||
+			/^sc_\d+$|^soundcloud:\d+$/i.test(rawTrackId) ||
+			rawTrackId.includes('soundcloud.com/');
+
+		if (looksLikeScTrack && rawTrackId) {
+			let resolvedTrack: ScApiTrack | null = null;
+			const numTrackId = extractNumericId(rawTrackId);
+			if (numTrackId) {
+				resolvedTrack = await fetchJson<ScApiTrack>(
+					`https://api-v2.soundcloud.com/tracks/${numTrackId}?client_id=${encodeURIComponent(clientId)}`,
+					4000
+				);
+			} else if (rawTrackId.startsWith('http')) {
+				resolvedTrack = await fetchJson<ScApiTrack>(
+					`https://api-v2.soundcloud.com/resolve?url=${encodeURIComponent(rawTrackId)}&client_id=${encodeURIComponent(clientId)}`,
+					4000
+				);
+			}
+
+			if (resolvedTrack?.user?.id) {
+				const uNorm = normalizeStr(resolvedTrack.user.username || '');
+				const uComp = uNorm.replace(/\s+/g, '');
+				// Проверяем, что владелец трека реально соответствует выбранному артисту (а не репостер/лейбл с другим именем)
+				const sameArtist =
+					!uNorm ||
+					uNorm === targetNorm ||
+					uComp === targetCompact ||
+					uNorm.includes(targetNorm) ||
+					targetNorm.includes(uNorm);
+				if (sameArtist) {
+					const cat = await fetchScUserCatalogByUser(
+						resolvedTrack.user,
+						clientId,
+						artistName,
+						hintKey,
+						targetNorm,
+						resolvedTrack
+					);
+					if (cat) return cat;
+				}
+			}
+		}
+
+		// 3. Поиск по имени + названию трека
+		const userSearchUrl = `https://api-v2.soundcloud.com/search/users?q=${encodeURIComponent(artistName)}&client_id=${encodeURIComponent(clientId)}&limit=10`;
+		const trackSearchUrl = hintTrackTitle
+			? `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(`${artistName} ${hintTrackTitle}`)}&client_id=${encodeURIComponent(clientId)}&limit=10`
+			: null;
+
+		const [usersData, trackSearchData] = await Promise.all([
+			fetchJson<{ collection?: ScApiUser[] }>(userSearchUrl, 4000),
+			trackSearchUrl
+				? fetchJson<{ collection?: ScApiTrack[] }>(trackSearchUrl, 4000)
+				: Promise.resolve(null),
+		]);
+
+		const candidateUsers = new Map<number, { user: ScApiUser; exactTrack?: ScApiTrack }>();
+
+		for (const tr of trackSearchData?.collection ?? []) {
+			if (!tr.user?.id || !tr.user.username) continue;
+			const uNorm = normalizeStr(tr.user.username);
+			const uComp = uNorm.replace(/\s+/g, '');
+			const nameMatches = uNorm === targetNorm || uComp === targetCompact;
+			const tKey = normalizeArtistTitleKey(tr.title || '', targetNorm);
+			const titleMatches = Boolean(
+				hintKey && tKey && (tKey === hintKey || tKey.includes(hintKey) || hintKey.includes(tKey))
+			);
+			if (nameMatches && titleMatches) {
+				candidateUsers.set(tr.user.id, { user: tr.user, exactTrack: tr });
+			} else if (nameMatches && !candidateUsers.has(tr.user.id)) {
+				candidateUsers.set(tr.user.id, { user: tr.user });
+			}
+		}
+
+		for (const u of usersData?.collection ?? []) {
+			if (!u.id || !u.username) continue;
+			const uNorm = normalizeStr(u.username);
+			const uComp = uNorm.replace(/\s+/g, '');
+			if (uNorm === targetNorm || uComp === targetCompact) {
+				if (!candidateUsers.has(u.id)) {
+					candidateUsers.set(u.id, { user: u });
+				}
+			}
+		}
+
+		const topUsers = [...candidateUsers.values()].slice(0, 4);
+		if (topUsers.length === 0) return empty;
+
+		const userTracksList = await Promise.all(
+			topUsers.map(async ({ user, exactTrack }) => {
+				const res = await fetchJson<{ collection?: ScApiTrack[] }>(
+					`https://api-v2.soundcloud.com/users/${user.id}/tracks?client_id=${encodeURIComponent(clientId)}&limit=30`,
+					4500
+				);
+				const items = (res?.collection ?? []).filter(t => t.id && t.title);
+				if (exactTrack?.id && !items.some(t => t.id === exactTrack.id)) {
+					items.unshift(exactTrack);
+				}
+				let matchedHint = Boolean(exactTrack);
+				let cyrCount = 0;
+				for (const item of items) {
+					const tk = normalizeArtistTitleKey(item.title || '', targetNorm);
+					if (hintKey && tk && (tk === hintKey || tk.includes(hintKey) || hintKey.includes(tk))) {
+						matchedHint = true;
+					}
+					if (CYRILLIC_RE.test(item.title || '')) cyrCount++;
+				}
+				return { u: user, items, matchedHint, cyrCount };
+			})
+		);
+
+		let best: (typeof userTracksList)[number] | null = null;
+		let bestScore = -Infinity;
+
+		for (const entry of userTracksList) {
+			if (entry.items.length === 0) continue;
+			const uNorm = normalizeStr(entry.u.username || '');
+			const exactName = uNorm === targetNorm || uNorm.replace(/\s+/g, '') === targetCompact;
+			let score = Math.log10((entry.u.followers_count ?? 0) + 1) * 15;
+			if (exactName) score += 100;
+			if (entry.matchedHint) score += 1000;
+			if (hintIsCyrillic) {
+				if (entry.cyrCount > 0) score += 300 + entry.cyrCount * 15;
+				else if (entry.items.length >= 2) score -= 250;
+			}
+			if (score > bestScore) {
+				bestScore = score;
+				best = entry;
+			}
+		}
+
+		if (!best) return empty;
+
+		const tracks = best.items
+			.map(item => mapScTrackToUnified(item, best!.u.username || artistName))
+			.filter((t): t is UnifiedTrack => Boolean(t));
+
+		const rawAvatar = best.u.avatar_url || '';
+		const picture =
+			rawAvatar && !rawAvatar.includes('default_avatar')
+				? rawAvatar.replace(/-large\./, '-t500x500.')
+				: undefined;
+
+		return {
+			user: {
+				id: best.u.id!,
+				username: (best.u.username || artistName).trim(),
+				picture,
+				fans: typeof best.u.followers_count === 'number' ? best.u.followers_count : undefined,
+			},
+			tracks,
+			matchedHintTrack: best.matchedHint,
+			exactUserResolved: best.matchedHint,
+			hasCyrillicTracks: best.cyrCount > 0,
+		};
+	} catch {
+		return empty;
+	}
+}
+
 export async function getArtistProfile(
 	artistName: string,
-	registry: ProviderRegistry
+	registry: ProviderRegistry,
+	hint?: ArtistProfileHint
 ): Promise<ArtistProfile> {
 	const cleanName = artistName.trim();
-	const cacheKey = normalizeStr(cleanName);
+	const baseCacheKey = normalizeStr(cleanName);
+	const hintTitleRaw = (hint?.trackTitle || '').trim();
+	const hintTitleKey = hintTitleRaw ? normalizeArtistTitleKey(hintTitleRaw, baseCacheKey) : '';
+	const hintSource = (hint?.source || '').trim().toLowerCase();
+	const hintTrackId = (hint?.sourceTrackId || '').trim();
+	const hintArtistId = (hint?.providerArtistId || '').trim();
+	const hintIsCyrillic = Boolean(hintTitleRaw && CYRILLIC_RE.test(hintTitleRaw));
+	const hintIsCjk = Boolean(hintTitleRaw && CJK_RE.test(hintTitleRaw));
+
+	const cacheKey = [
+		baseCacheKey,
+		hintIsCyrillic ? 'cyr' : hintIsCjk ? 'cjk' : 'any',
+		hintSource || 'any',
+		hintArtistId || '',
+		hintSource === 'soundcloud' && hintTrackId ? hintTrackId : hintTitleKey.slice(0, 32),
+	].join('::');
 
 	const cached = profileCache.get(cacheKey);
 	if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
 		return cached.data;
 	}
 
-	// 1. Run Deezer artist search, iTunes UA catalog, ProviderRegistry searchAll & SoundCloud in parallel
-	const [dzSearch, itunesCatalog, searchResults, extraAudienceRaw, scArtists] = await Promise.all([
+	const [
+		dzSearch,
+		rawItunesCatalog,
+		searchResultsBase,
+		searchResultsHint,
+		extraAudienceRaw,
+		scArtists,
+		scCatalog,
+	] = await Promise.all([
 		fetchJson<{ data?: DeezerArtist[] }>(
 			`https://api.deezer.com/search/artist?q=${encodeURIComponent(cleanName)}&limit=10`,
 			5000
 		),
 		fetchItunesUaCatalog(cleanName),
 		registry.searchAll(cleanName).catch(() => [] as UnifiedTrack[]),
+		hintTitleRaw
+			? registry.searchAll(`${cleanName} ${hintTitleRaw}`).catch(() => [] as UnifiedTrack[])
+			: Promise.resolve([] as UnifiedTrack[]),
 		fetchExtraAudienceCount(cleanName),
 		searchSoundCloudArtists(cleanName).catch(() => [] as ArtistSearchResult[]),
+		fetchSoundCloudArtistCatalog(cleanName, hint, hintIsCyrillic),
 	]);
+
+	const searchResults: UnifiedTrack[] = [...searchResultsBase, ...searchResultsHint];
 
 	const scMatch = scArtists.find(a => {
 		const n = normalizeStr(a.name);
-		return n === cacheKey || n.replace(/\s+/g, '') === cacheKey.replace(/\s+/g, '');
+		return n === baseCacheKey || n.replace(/\s+/g, '') === baseCacheKey.replace(/\s+/g, '');
 	});
-	const extraAudience = Math.max(extraAudienceRaw, scMatch?.fans ?? 0);
 
-	const itunesTitleKeys = new Set<string>(
-		itunesCatalog.tracks.map(t => normalizeTitleKey(t.title)).filter(Boolean)
+	const scTitleKeys = new Set<string>(
+		scCatalog.tracks.map(t => normalizeArtistTitleKey(t.title, baseCacheKey)).filter(Boolean)
 	);
 
-	// Pick best matching Deezer artist by popularity & catalog overlap (never punish CJK/global artists!)
+	// Валидируем iTunes UA каталог против контекста (отсекаем чужих тёзок)
+	const itunesHasHintTrack = Boolean(
+		hintTitleKey &&
+		rawItunesCatalog.tracks.some(t => {
+			const tk = normalizeArtistTitleKey(t.title, baseCacheKey);
+			return tk && (tk === hintTitleKey || tk.includes(hintTitleKey) || hintTitleKey.includes(tk));
+		})
+	);
+	const itunesHasCyrillic = rawItunesCatalog.tracks.some(t => CYRILLIC_RE.test(t.title));
+	const itunesScOverlap = rawItunesCatalog.tracks.filter(t => {
+		const tk = normalizeArtistTitleKey(t.title, baseCacheKey);
+		return Boolean(tk && scTitleKeys.has(tk));
+	}).length;
+
+	const rejectItunesHomonym =
+		(hintIsCyrillic && !itunesHasCyrillic && !itunesHasHintTrack) ||
+		(scCatalog.exactUserResolved && !itunesHasHintTrack && itunesScOverlap === 0) ||
+		(hintSource === 'soundcloud' &&
+			scCatalog.tracks.length > 0 &&
+			!itunesHasHintTrack &&
+			itunesScOverlap === 0);
+
+	const itunesCatalog = rejectItunesHomonym
+		? {
+				tracks: [] as UnifiedTrack[],
+				albums: [] as ArtistAlbum[],
+				isCyrillicCatalog: false,
+				artistLinkUrl: undefined,
+			}
+		: rawItunesCatalog;
+
+	const itunesTitleKeys = new Set<string>(
+		itunesCatalog.tracks.map(t => normalizeArtistTitleKey(t.title, baseCacheKey)).filter(Boolean)
+	);
+
+	// Выбор Deezer-кандидата с жёсткой проверкой контекста
 	const dzCandidates = dzSearch?.data || [];
-	const cacheCompact = cacheKey.replace(/\s+/g, '');
+	const cacheCompact = baseCacheKey.replace(/\s+/g, '');
 	const exactDzCandidates = dzCandidates.filter(cand => {
 		const candNorm = normalizeStr(cand.name);
-		return candNorm === cacheKey || candNorm.replace(/\s+/g, '') === cacheCompact;
+		return candNorm === baseCacheKey || candNorm.replace(/\s+/g, '') === cacheCompact;
 	});
 
 	let dzArtist: DeezerArtist | null = null;
 	let preloadedDzTop: DeezerTrackItem[] | null = null;
 
-	if (
-		exactDzCandidates.length > 1 ||
-		(exactDzCandidates.length === 1 && itunesCatalog.isCyrillicCatalog)
-	) {
+	// Прямой artistId с карточки Deezer
+	if (hintSource === 'deezer' && hintArtistId) {
+		const dzUid = extractNumericId(hintArtistId);
+		if (dzUid) {
+			const directDz = await fetchJson<DeezerArtist>(
+				`https://api.deezer.com/artist/${dzUid}`,
+				4000
+			);
+			if (directDz?.id) dzArtist = directDz;
+		}
+	}
+
+	const shouldInspectDz =
+		!dzArtist &&
+		(exactDzCandidates.length > 1 ||
+			(exactDzCandidates.length === 1 &&
+				(itunesCatalog.isCyrillicCatalog ||
+					Boolean(hintTitleKey) ||
+					hintIsCyrillic ||
+					hintSource === 'soundcloud' ||
+					scCatalog.exactUserResolved ||
+					scCatalog.matchedHintTrack)));
+
+	if (shouldInspectDz) {
 		const inspected = await Promise.all(
 			exactDzCandidates.slice(0, 4).map(async cand => {
 				const topRes = await fetchJson<{ data?: DeezerTrackItem[] }>(
@@ -1071,13 +1482,23 @@ export async function getArtistProfile(
 				);
 				const items = topRes?.data ?? [];
 				let overlap = 0;
+				let scOverlap = 0;
 				let cyrCount = 0;
+				let hasHintTrack = false;
 				for (const item of items) {
-					const tk = normalizeTitleKey(item.title || '');
+					const tk = normalizeArtistTitleKey(item.title || '', baseCacheKey);
 					if (tk && itunesTitleKeys.has(tk)) overlap++;
+					if (tk && scTitleKeys.has(tk)) scOverlap++;
 					if (CYRILLIC_RE.test(item.title || '')) cyrCount++;
+					if (
+						hintTitleKey &&
+						tk &&
+						(tk === hintTitleKey || tk.includes(hintTitleKey) || hintTitleKey.includes(tk))
+					) {
+						hasHintTrack = true;
+					}
 				}
-				return { cand, items, overlap, cyrCount };
+				return { cand, items, overlap, scOverlap, cyrCount, hasHintTrack };
 			})
 		);
 
@@ -1086,38 +1507,56 @@ export async function getArtistProfile(
 		for (const entry of inspected) {
 			const fanScore = Math.log10((entry.cand.nb_fan ?? 0) + 1) * 20;
 			const score =
-				entry.overlap * 50 + fanScore + (itunesCatalog.isCyrillicCatalog ? entry.cyrCount * 8 : 0);
+				(entry.hasHintTrack ? 500 : 0) +
+				entry.overlap * 50 +
+				entry.scOverlap * 45 +
+				fanScore +
+				(itunesCatalog.isCyrillicCatalog || hintIsCyrillic ? entry.cyrCount * 12 : 0);
 			if (score > bestDzScore) {
 				bestDzScore = score;
 				bestDz = entry;
 			}
 		}
 
-		// Skip foreign obscure homonym ONLY if iTunes confirmed a Cyrillic artist AND Deezer candidate has no overlap, no Cyrillic tracks, and low fan count (< 500)
-		const isTinyUnrelatedForeignHomonym =
+		const rejectDzHomonym = Boolean(
 			bestDz &&
-			itunesCatalog.isCyrillicCatalog &&
-			bestDz.overlap === 0 &&
-			bestDz.cyrCount === 0 &&
-			(bestDz.cand.nb_fan ?? 0) < 500;
-		if (bestDz && !isTinyUnrelatedForeignHomonym) {
+			((hintIsCyrillic &&
+				!bestDz.hasHintTrack &&
+				bestDz.cyrCount === 0 &&
+				bestDz.scOverlap === 0) ||
+				(scCatalog.exactUserResolved && !bestDz.hasHintTrack && bestDz.scOverlap === 0) ||
+				(hintSource === 'soundcloud' &&
+					scCatalog.tracks.length > 0 &&
+					!bestDz.hasHintTrack &&
+					bestDz.scOverlap === 0) ||
+				(itunesCatalog.isCyrillicCatalog &&
+					bestDz.overlap === 0 &&
+					bestDz.cyrCount === 0 &&
+					(bestDz.cand.nb_fan ?? 0) < 500))
+		);
+
+		if (bestDz && !rejectDzHomonym) {
 			dzArtist = bestDz.cand;
 			preloadedDzTop = bestDz.items;
 		}
-	} else if (exactDzCandidates.length === 1) {
+	} else if (!dzArtist && exactDzCandidates.length === 1) {
 		dzArtist = exactDzCandidates[0];
-	} else {
-		// Sort fuzzy fallback by fan count so famous artists win over tiny no-names
+	} else if (
+		!dzArtist &&
+		!scCatalog.exactUserResolved &&
+		!scCatalog.matchedHintTrack &&
+		hintSource !== 'soundcloud' &&
+		!hintIsCyrillic
+	) {
 		const fuzzyMatches = dzCandidates
 			.filter(cand => {
 				const candNorm = normalizeStr(cand.name);
-				return candNorm.includes(cacheKey) || cacheKey.includes(candNorm);
+				return candNorm.includes(baseCacheKey) || baseCacheKey.includes(candNorm);
 			})
 			.sort((a, b) => (b.nb_fan ?? 0) - (a.nb_fan ?? 0));
 		dzArtist = fuzzyMatches[0] ?? null;
 	}
 
-	// 2. If Deezer artist found, fetch full details, top tracks, albums & related in parallel
 	let dzTopTracks: UnifiedTrack[] = [];
 	const dzRankByKey = new Map<string, number>();
 	let albums: ArtistAlbum[] = [];
@@ -1203,59 +1642,86 @@ export async function getArtistProfile(
 		}));
 	}
 
-	// 3. Объединённый подтверждённый каталог (Deezer + iTunes UA) и отсев однофамильцев
+	const isSoundCloudPrimary =
+		!dzArtist && itunesCatalog.tracks.length === 0 && scCatalog.tracks.length > 0;
+
+	if (isSoundCloudPrimary && scCatalog.user?.username) {
+		resolvedName = scCatalog.user.username;
+	}
+
 	const targetNorm = normalizeStr(resolvedName);
 	const targetCompactMain = targetNorm.replace(/\s+/g, '');
-	const dzKnownTitles = new Set<string>(
+
+	const baseCatalogSources: UnifiedTrack[] = [...dzTopTracks];
+	const catalogTitles = new Set<string>(
 		dzTopTracks.map(t => normalizeArtistTitleKey(t.title, targetNorm)).filter(Boolean)
 	);
 
-	// Объединённый подтверждённый каталог (Deezer + iTunes UA)
-	const catalogTracks: UnifiedTrack[] = [...dzTopTracks];
-	const catalogTitles = new Set<string>(dzKnownTitles);
-	const catalogTitleHasVariant = new Set<string>(
-		[...dzTopTracks, ...itunesCatalog.tracks]
-			.filter(t => isUnofficialVariantTitle(t.title))
-			.map(t => normalizeArtistTitleKey(t.title, targetNorm))
-	);
 	for (const itTrack of itunesCatalog.tracks) {
 		const k = normalizeArtistTitleKey(itTrack.title, targetNorm);
 		if (!k) continue;
 		if (!catalogTitles.has(k)) {
 			catalogTitles.add(k);
-			catalogTracks.push(itTrack);
+			baseCatalogSources.push(itTrack);
 		}
 	}
 
-	// Определяем языковой профиль артиста по подтверждённому каталогу
+	const includeScCatalog =
+		isSoundCloudPrimary ||
+		scCatalog.exactUserResolved ||
+		scCatalog.matchedHintTrack ||
+		(scCatalog.tracks.length > 0 &&
+			(hintIsCyrillic ? scCatalog.hasCyrillicTracks : itunesScOverlap > 0));
+
+	if (includeScCatalog) {
+		for (const scTrack of scCatalog.tracks) {
+			const k = normalizeArtistTitleKey(scTrack.title, targetNorm);
+			if (!k) continue;
+			if (!catalogTitles.has(k)) {
+				catalogTitles.add(k);
+				baseCatalogSources.push(scTrack);
+			}
+		}
+	}
+
+	const catalogTracks = baseCatalogSources;
+	const catalogTitleHasVariant = new Set<string>(
+		catalogTracks
+			.filter(t => isUnofficialVariantTitle(t.title))
+			.map(t => normalizeArtistTitleKey(t.title, targetNorm))
+	);
+
 	const cyrCatalogCount = catalogTracks.filter(t => CYRILLIC_RE.test(t.title)).length;
 	const cjkCatalogCount = catalogTracks.filter(t => CJK_RE.test(t.title)).length;
 	const isCyrillicArtist =
-		catalogTracks.length >= 2 && cyrCatalogCount / catalogTracks.length >= 0.45;
+		(catalogTracks.length >= 2 && cyrCatalogCount / catalogTracks.length >= 0.45) ||
+		(hintIsCyrillic && (isSoundCloudPrimary || cyrCatalogCount > 0));
 	const hasCatalog = catalogTracks.length >= 3;
 
-	const onlineTracks = searchResults.filter(t => {
+	const rawOnlinePool: UnifiedTrack[] = includeScCatalog
+		? [...scCatalog.tracks, ...searchResults]
+		: searchResults;
+
+	const onlineTracks = rawOnlinePool.filter(t => {
 		const hasOnline = (t.sources ?? []).some(s => s.providerId !== 'local');
 		if (!hasOnline || !trackBelongsToArtist(t, targetNorm)) return false;
 
 		const tk = normalizeArtistTitleKey(t.title, targetNorm);
-		// Отсекаем неофициальные версии (nightcore / slowed / reverb / instrumental / concert / snippet / cover)
-		// если сам артист не выпускал такую версию в официальном каталоге
 		if (isUnofficialVariantTitle(t.title) && (!tk || !catalogTitleHasVariant.has(tk))) {
 			return false;
 		}
 
-		// Если трек есть в официальном каталоге — всегда берём (он добавит YT/SC стрим!)
+		// Если это точный изолированный SoundCloud-аккаунт (без Deezer/iTunes) — не примешиваем чужих тёзок из searchAll
+		if (isSoundCloudPrimary) {
+			return Boolean(tk && catalogTitles.has(tk));
+		}
+
 		if (tk && catalogTitles.has(tk)) return true;
 
-		// Если у глобального/зарубежного артиста есть подтверждённый каталог БЕЗ единого кириллического трека (например, Ado, FLOW, Eve),
-		// то случайные кириллические треки русскоязычных однофамильцев (вроде «Радио рейв» на 120 прослушиваний) вне каталога — всегда коллизия имён
-		if (hasCatalog && cyrCatalogCount === 0 && CYRILLIC_RE.test(t.title)) {
+		if (hasCatalog && cyrCatalogCount === 0 && !hintIsCyrillic && CYRILLIC_RE.test(t.title)) {
 			return false;
 		}
 
-		// Если в каталоге нет иероглифов и артист кириллический — чужие CJK треки отсекаем
-		// (но никогда не выкидываем треки с прямым совпадением имени артиста у глобальных/японских звёзд вроде Ado!)
 		if (
 			isCyrillicArtist &&
 			cjkCatalogCount === 0 &&
@@ -1264,8 +1730,6 @@ export async function getArtistProfile(
 			return false;
 		}
 
-		// Если артист кириллический (UA/RU сцена) с латинским ником (например, red eye),
-		// отсекаем чужие англоязычные/японские треки однофамильцев вне подтверждённого каталога (включая SoundCloud!)
 		if (isCyrillicArtist && !CYRILLIC_RE.test(t.title)) {
 			if (hasCatalog) return false;
 			const isYouTubeOnly = (t.sources ?? []).every(s => s.providerId === 'ytmusic');
@@ -1275,7 +1739,6 @@ export async function getArtistProfile(
 		return true;
 	});
 
-	// Map of normalized titleKey -> UnifiedTrack for strict deduplication while merging playable sources
 	const byTitle = new Map<string, UnifiedTrack>();
 
 	const isDirectArtistUpload = (t: UnifiedTrack): boolean =>
@@ -1301,11 +1764,11 @@ export async function getArtistProfile(
 			const durationOk = isTrackDurationCompatible(existing.duration, track.duration);
 
 			if (incomingDirect && !existingDirect) {
-				// Official artist upload replaces fan reupload as primary metadata
 				byTitle.set(key, {
 					...normalizedTrack,
 					cover: pickBetterCover(normalizedTrack.cover, existing.cover),
 					album: normalizedTrack.album || existing.album,
+					playCount: Math.max(normalizedTrack.playCount ?? 0, existing.playCount ?? 0) || undefined,
 					sources: durationOk
 						? mergeSources(normalizedTrack.sources, existing.sources)
 						: normalizedTrack.sources,
@@ -1313,20 +1776,21 @@ export async function getArtistProfile(
 			} else if (durationOk) {
 				existing.sources = mergeSources(existing.sources, track.sources);
 				existing.cover = pickBetterCover(existing.cover, track.cover);
+				existing.playCount = Math.max(existing.playCount ?? 0, track.playCount ?? 0) || undefined;
 				if (!existing.duration && track.duration) existing.duration = track.duration;
 				if (!existing.album && track.album) existing.album = track.album;
 			}
 		}
 	}
 
-	// Build ordered topTracks: подтверждённый каталог (iTunes UA + Deezer) обогащённый YT/SC стримами
 	const topTracks: UnifiedTrack[] = [];
 	const topKeys = new Set<string>();
 
-	const orderedCatalog =
-		itunesCatalog.tracks.length > dzTopTracks.length
-			? [...itunesCatalog.tracks, ...dzTopTracks]
-			: [...dzTopTracks, ...itunesCatalog.tracks];
+	const orderedCatalog = isSoundCloudPrimary
+		? [...scCatalog.tracks]
+		: itunesCatalog.tracks.length > dzTopTracks.length
+			? [...itunesCatalog.tracks, ...dzTopTracks, ...(includeScCatalog ? scCatalog.tracks : [])]
+			: [...dzTopTracks, ...itunesCatalog.tracks, ...(includeScCatalog ? scCatalog.tracks : [])];
 
 	for (const catTrack of orderedCatalog) {
 		const key = normalizeArtistTitleKey(catTrack.title, targetNorm);
@@ -1342,6 +1806,7 @@ export async function getArtistProfile(
 				cover: pickBetterCover(catTrack.cover, matched.cover),
 				album: catTrack.album || matched.album,
 				duration: catTrack.duration || matched.duration,
+				playCount: Math.max(catTrack.playCount ?? 0, matched.playCount ?? 0) || undefined,
 				sources: mergeSources(matched.sources, catTrack.sources),
 			};
 			byTitle.set(key, merged);
@@ -1352,7 +1817,6 @@ export async function getArtistProfile(
 		}
 	}
 
-	// Добираем из проверенных onlineTracks (например, эксклюзивы SoundCloud) — только прямые релизы артиста
 	for (const [key, track] of byTitle.entries()) {
 		if (topTracks.length >= 10) break;
 		if (!topKeys.has(key)) {
@@ -1370,7 +1834,6 @@ export async function getArtistProfile(
 		}
 	}
 
-	// Если iTunes UA подтвердил кириллического артиста, отфильтровываем из Deezer старые/чужие некириллические сборники однофамильцев
 	if (isCyrillicArtist && itunesCatalog.albums.length > 0) {
 		const itunesAlbumKeys = new Set<string>(
 			itunesCatalog.albums.map(a => normalizeAlbumKey(a.title)).filter(Boolean)
@@ -1391,7 +1854,6 @@ export async function getArtistProfile(
 		});
 	}
 
-	// Добавляем релизы из iTunes UA, если их нет в Deezer (дедупликация через normalizeAlbumKey)
 	if (itunesCatalog.albums.length > 0) {
 		const seenAl = new Set<string>(albums.map(a => normalizeAlbumKey(a.title)).filter(Boolean));
 		for (const al of itunesCatalog.albums) {
@@ -1420,7 +1882,6 @@ export async function getArtistProfile(
 		}
 	}
 
-	// Сортируем дискографию: Альбомы -> EP -> Синглы, внутри — от новых к старым
 	const typeRank = (rt?: string): number =>
 		rt === 'album' ? 0 : rt === 'ep' ? 1 : rt === 'single' ? 2 : 3;
 	albums.sort((a, b) => {
@@ -1430,12 +1891,12 @@ export async function getArtistProfile(
 		return (b.releaseDate || '').localeCompare(a.releaseDate || '');
 	});
 
-	const sampleTitleForLookup = isCyrillicArtist
-		? allTracks.find(t => CYRILLIC_RE.test(t.title))?.title || allTracks[0]?.title
-		: catalogTracks[0]?.title || allTracks[0]?.title;
+	const sampleTitleForLookup =
+		hintTitleRaw ||
+		(isCyrillicArtist
+			? allTracks.find(t => CYRILLIC_RE.test(t.title))?.title || allTracks[0]?.title
+			: catalogTracks[0]?.title || allTracks[0]?.title);
 
-	// Параллельно забираем портрет артиста из Apple Music (приоритет №1, только главный og:image)
-	// и официального канала YouTube Music (приоритет №2 + реальные подписчики + прослушивания треков). Deezer для аватарок не используется.
 	const [appleAvatar, ytMeta] = await Promise.all([
 		itunesCatalog.artistLinkUrl
 			? fetchAppleMusicArtistAvatar(itunesCatalog.artistLinkUrl)
@@ -1443,8 +1904,6 @@ export async function getArtistProfile(
 		fetchYouTubeMusicArtistMeta(resolvedName, sampleTitleForLookup),
 	]);
 
-	// Прикрепляем реальные прослушивания из YouTube Music (только >= 100) и сортируем по популярности:
-	// 1) реальные playCount по убыванию, 2) Deezer rank по убыванию, 3) исходный порядок каталога.
 	const ytSongPlays = ytMeta.topSongPlays ?? {};
 	const targetCompact = targetNorm.replace(/\s+/g, '');
 	const resolveRealPlayCount = (track: UnifiedTrack): number | undefined => {
@@ -1464,8 +1923,12 @@ export async function getArtistProfile(
 		return undefined;
 	};
 
+	const ytMatchesArtistTracks = allTracks.some(t => resolveRealPlayCount(t) !== undefined);
+	const trustYtMeta = !isSoundCloudPrimary || ytMatchesArtistTracks;
+
 	const enrichedAllTracks: UnifiedTrack[] = allTracks.map(track => {
-		const playCount = resolveRealPlayCount(track);
+		const ytPlays = trustYtMeta ? resolveRealPlayCount(track) : undefined;
+		const playCount = Math.max(track.playCount ?? 0, ytPlays ?? 0) || undefined;
 		return playCount !== undefined ? { ...track, playCount } : track;
 	});
 
@@ -1485,10 +1948,16 @@ export async function getArtistProfile(
 	const sortedAllTracks = indexedTracks.map(entry => entry.track);
 	const sortedTopTracks = sortedAllTracks.slice(0, 10);
 
-	// Защита от чужой цифры слушателей однофамильца (например, 138K у японского Red Eye вместо реальной аудитории)
-	const ytSubscribers = ytMeta.subscribers ?? 0;
-	let finalFans = Math.max(fans ?? 0, extraAudience, ytSubscribers) || undefined;
+	const scFans = scCatalog.user?.fans ?? scMatch?.fans ?? 0;
+	const ytSubscribers = trustYtMeta ? (ytMeta.subscribers ?? 0) : 0;
+	const extraAudience = isSoundCloudPrimary ? scFans : Math.max(extraAudienceRaw, scFans);
+
+	let finalFans = isSoundCloudPrimary
+		? Math.max(scFans, ytSubscribers) || undefined
+		: Math.max(fans ?? 0, extraAudience, ytSubscribers) || undefined;
+
 	if (
+		!isSoundCloudPrimary &&
 		isCyrillicArtist &&
 		!CYRILLIC_RE.test(resolvedName) &&
 		(fans ?? 0) < 200 &&
@@ -1500,7 +1969,7 @@ export async function getArtistProfile(
 		const trustedLocal = Math.max(
 			verifiedFans,
 			ytSubscribers < 30000 ? ytSubscribers : 0,
-			scMatch?.fans && scMatch.fans < 30000 ? scMatch.fans : 0,
+			scFans && scFans < 30000 ? scFans : 0,
 			fans ?? 0
 		);
 		finalFans = trustedLocal || undefined;
@@ -1515,11 +1984,15 @@ export async function getArtistProfile(
 		}
 	}
 
-	const resolvedAvatar =
-		cleanPicture(appleAvatar) ||
-		cleanPicture(ytMeta.picture) ||
-		cleanPicture(scMatch?.picture) ||
-		sortedAllTracks.find(t => cleanPicture(t.cover))?.cover;
+	const resolvedAvatar = isSoundCloudPrimary
+		? cleanPicture(scCatalog.user?.picture) ||
+			(trustYtMeta ? cleanPicture(ytMeta.picture) : undefined) ||
+			sortedAllTracks.find(t => cleanPicture(t.cover))?.cover
+		: cleanPicture(appleAvatar) ||
+			(trustYtMeta ? cleanPicture(ytMeta.picture) : undefined) ||
+			cleanPicture(scCatalog.user?.picture) ||
+			cleanPicture(scMatch?.picture) ||
+			sortedAllTracks.find(t => cleanPicture(t.cover))?.cover;
 
 	const profile: ArtistProfile = {
 		name: resolvedName,
@@ -1544,6 +2017,7 @@ export interface ArtistSearchResult {
 	picture?: string;
 	fans?: number;
 	source: 'deezer' | 'soundcloud' | 'apple' | 'tracks';
+	providerArtistId?: string;
 }
 
 let cachedScClientId: string | null = null;
@@ -1625,6 +2099,7 @@ async function searchSoundCloudArtists(query: string): Promise<ArtistSearchResul
 
 		const data = (await res.json()) as {
 			collection?: Array<{
+				id?: number;
 				username?: string;
 				avatar_url?: string;
 				followers_count?: number;
@@ -1650,6 +2125,7 @@ async function searchSoundCloudArtists(query: string): Promise<ArtistSearchResul
 				picture,
 				fans: typeof u.followers_count === 'number' ? u.followers_count : undefined,
 				source: 'soundcloud',
+				providerArtistId: typeof u.id === 'number' ? String(u.id) : undefined,
 			});
 		}
 		return list;
@@ -1718,6 +2194,7 @@ async function searchDeezerArtists(query: string): Promise<ArtistSearchResult[]>
 
 		const data = (await res.json()) as {
 			data?: Array<{
+				id?: number;
 				name?: string;
 				picture_medium?: string;
 				picture_big?: string;
@@ -1736,6 +2213,7 @@ async function searchDeezerArtists(query: string): Promise<ArtistSearchResult[]>
 				name,
 				fans: typeof item.nb_fan === 'number' ? item.nb_fan : undefined,
 				source: 'deezer',
+				providerArtistId: typeof item.id === 'number' ? String(item.id) : undefined,
 			};
 			const prev = byKey.get(key);
 			if (!prev || (candidate.fans ?? 0) > (prev.fans ?? 0)) {

@@ -11,8 +11,12 @@ import {
 	ChevronDown,
 	BarChart3,
 	Radio,
+	Trash2,
+	Check,
+	X,
 } from 'lucide-react';
 import { cn } from '@renderer/lib/utils';
+import { useLibraryStore } from '@renderer/store/libraryStore';
 import { unisono } from '../../unisono';
 import type { Playlist } from '../../../../shared/types';
 
@@ -34,6 +38,8 @@ export function TopNavCapsule({
 	const navigate = useNavigate();
 	const [playlists, setPlaylists] = useState<Playlist[]>([]);
 	const [openPlaylists, setOpenPlaylists] = useState(false);
+	const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+	const deletePlaylistStore = useLibraryStore(s => s.deletePlaylist);
 	const menuRef = useRef<HTMLDivElement>(null);
 	const navRef = useRef<HTMLElement>(null);
 	const itemRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -224,35 +230,92 @@ export function TopNavCapsule({
 					{openPlaylists && (
 						<div
 							className={cn(
-								'absolute right-0 w-56 rounded-2xl border border-white/15 bg-card/90 backdrop-blur-2xl shadow-2xl p-1.5 z-50 max-h-72 overflow-y-auto',
+								'absolute right-0 w-60 rounded-2xl border border-white/15 bg-card/90 backdrop-blur-2xl shadow-2xl p-1.5 z-50 max-h-72 overflow-y-auto',
 								isDock ? 'bottom-full mb-2.5' : 'top-full mt-2'
 							)}
 						>
 							{playlists.length > 0 ? (
 								playlists.map(p => {
 									const active = location.pathname === `/playlist/${p.id}`;
+									const isSystem = p.id === 'favorites' || Boolean(p.isSystem);
+									const isConfirming = confirmDeleteId === p.id;
 									return (
-										<button
+										<div
 											key={p.id}
-											type="button"
-											onClick={() => {
-												navigate(`/playlist/${p.id}`);
-												setOpenPlaylists(false);
-											}}
 											className={cn(
-												'w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs transition-colors text-left',
+												'group flex items-center gap-1 rounded-xl text-xs transition-colors',
 												active
 													? 'bg-accent/20 text-foreground font-semibold'
 													: 'text-foreground/85 hover:bg-white/10'
 											)}
 										>
-											{p.id === 'favorites' ? (
-												<Heart size={13} className="text-accent shrink-0" />
-											) : (
-												<Music size={13} className="text-muted-foreground shrink-0" />
-											)}
-											<span className="truncate">{p.name}</span>
-										</button>
+											<button
+												type="button"
+												onClick={() => {
+													navigate(`/playlist/${p.id}`);
+													setOpenPlaylists(false);
+													setConfirmDeleteId(null);
+												}}
+												className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 text-left"
+											>
+												{p.id === 'favorites' ? (
+													<Heart size={13} className="text-accent shrink-0" />
+												) : (
+													<Music size={13} className="text-muted-foreground shrink-0" />
+												)}
+												<span className="truncate">{p.name}</span>
+											</button>
+											{!isSystem &&
+												(isConfirming ? (
+													<div className="flex items-center gap-0.5 pr-1.5 shrink-0">
+														<button
+															type="button"
+															onClick={e => {
+																e.stopPropagation();
+																void (async () => {
+																	if (location.pathname === `/playlist/${p.id}`) {
+																		navigate('/');
+																	}
+																	await deletePlaylistStore(p.id);
+																	setPlaylists(prev => prev.filter(item => item.id !== p.id));
+																	setConfirmDeleteId(null);
+																	window.dispatchEvent(new CustomEvent('unisono:library:mutated'));
+																})();
+															}}
+															className="p-1 rounded-lg bg-rose-500/20 text-rose-300 hover:bg-rose-500/35 transition-colors"
+															title="Подтвердить удаление"
+															aria-label="Подтвердить удаление плейлиста"
+														>
+															<Check size={12} />
+														</button>
+														<button
+															type="button"
+															onClick={e => {
+																e.stopPropagation();
+																setConfirmDeleteId(null);
+															}}
+															className="p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors"
+															title="Отмена"
+															aria-label="Отменить удаление"
+														>
+															<X size={12} />
+														</button>
+													</div>
+												) : (
+													<button
+														type="button"
+														onClick={e => {
+															e.stopPropagation();
+															setConfirmDeleteId(p.id);
+														}}
+														className="p-1.5 mr-1 rounded-lg opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-rose-400 hover:bg-rose-500/15 transition-all shrink-0"
+														title={`Удалить «${p.name}»`}
+														aria-label={`Удалить плейлист ${p.name}`}
+													>
+														<Trash2 size={12} />
+													</button>
+												))}
+										</div>
 									);
 								})
 							) : (

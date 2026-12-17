@@ -64,7 +64,7 @@ export function HomePage() {
 	const [greeting, setGreeting] = useState(getGreeting());
 	const [favorites, setFavorites] = useState<UnifiedTrack[]>([]);
 	const [playlists, setPlaylists] = useState<
-		Array<{ id: string; name: string; coverDataUrl: string | null }>
+		Array<{ id: string; name: string; coverDataUrl: string | null; autoCovers?: string[] }>
 	>([]);
 	const [localTracks, setLocalTracks] = useState<Track[]>([]);
 	const [recentTracks, setRecentTracks] = useState<RecentHistoryTrack[]>(() => getRecentTracks());
@@ -140,6 +140,17 @@ export function HomePage() {
 		};
 
 		loadHomePageData();
+		const onLibraryChanged = (): void => {
+			void loadHomePageData();
+		};
+		window.addEventListener('unisono:library:mutated', onLibraryChanged);
+		window.addEventListener('unisono:library:synced', onLibraryChanged);
+		window.addEventListener('unisono:favorites:changed', onLibraryChanged);
+		return () => {
+			window.removeEventListener('unisono:library:mutated', onLibraryChanged);
+			window.removeEventListener('unisono:library:synced', onLibraryChanged);
+			window.removeEventListener('unisono:favorites:changed', onLibraryChanged);
+		};
 	}, []);
 
 	useEffect(() => {
@@ -203,6 +214,7 @@ export function HomePage() {
 			title: string;
 			description: string;
 			cover?: string;
+			coverGrid?: string[];
 			onClick: () => void | Promise<void>;
 			playOnClick?: () => void | Promise<void>;
 		}[] = [];
@@ -229,7 +241,11 @@ export function HomePage() {
 					id: `playlist-${pl.id}`,
 					title: pl.name,
 					description: 'Плейлист',
-					cover: pl.coverDataUrl ?? undefined,
+					cover: pl.coverDataUrl ?? pl.autoCovers?.[0] ?? undefined,
+					coverGrid:
+						!pl.coverDataUrl && (pl.autoCovers?.length ?? 0) >= 4
+							? pl.autoCovers!.slice(0, 4)
+							: undefined,
 					onClick: () => handleNavigateToPlaylist(pl.id),
 					playOnClick: async () => {
 						try {
@@ -357,7 +373,19 @@ export function HomePage() {
 						>
 							{/* Cover with play button overlay */}
 							<div className="aspect-square bg-muted rounded-md overflow-hidden mb-3 relative">
-								{item.cover ? (
+								{item.coverGrid && item.coverGrid.length >= 4 ? (
+									<div className="w-full h-full grid grid-cols-2 grid-rows-2">
+										{item.coverGrid.map((src, cIdx) => (
+											<img
+												key={cIdx}
+												src={src}
+												alt=""
+												className="w-full h-full object-cover"
+												draggable={false}
+											/>
+										))}
+									</div>
+								) : item.cover ? (
 									<img
 										src={item.cover}
 										alt={item.title}
@@ -521,6 +549,25 @@ export function HomePage() {
 										{pl.coverDataUrl ? (
 											<img
 												src={pl.coverDataUrl}
+												alt={pl.name}
+												className="w-full h-full object-cover"
+												draggable={false}
+											/>
+										) : pl.autoCovers && pl.autoCovers.length >= 4 ? (
+											<div className="w-full h-full grid grid-cols-2 grid-rows-2">
+												{pl.autoCovers.slice(0, 4).map((src, cIdx) => (
+													<img
+														key={cIdx}
+														src={src}
+														alt=""
+														className="w-full h-full object-cover"
+														draggable={false}
+													/>
+												))}
+											</div>
+										) : pl.autoCovers && pl.autoCovers[0] ? (
+											<img
+												src={pl.autoCovers[0]}
 												alt={pl.name}
 												className="w-full h-full object-cover"
 												draggable={false}

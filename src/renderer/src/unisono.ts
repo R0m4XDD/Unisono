@@ -125,7 +125,20 @@ export interface ImportedUrlResult {
 	kind: 'track' | 'playlist';
 	source: 'youtube' | 'soundcloud' | 'spotify';
 	name: string;
+	cover?: string;
 	tracks: UnifiedTrack[];
+}
+
+export interface ImportUrlProgressEvent {
+	importId?: string;
+	phase: 'fetching' | 'resolving' | 'saving' | 'done' | 'error';
+	source: 'youtube' | 'soundcloud' | 'spotify';
+	playlistName?: string;
+	cover?: string;
+	current: number;
+	total: number;
+	trackTitle?: string;
+	message?: string;
 }
 
 export interface ArtistAlbum {
@@ -159,10 +172,30 @@ export interface LyricsSearchHit {
 	track?: UnifiedTrack;
 }
 
+export interface ManualLyricsCandidate {
+	id: string;
+	title: string;
+	artist: string;
+	source: 'lrclib' | 'netease' | 'kugou' | 'genius';
+	hasSynced: boolean;
+	duration?: number;
+	url?: string;
+	providerId?: string;
+	syncedLyrics?: string;
+	plainLyrics?: string;
+}
+
 export interface RelatedArtist {
 	name: string;
 	picture?: string;
 	fans?: number;
+}
+
+export interface ArtistProfileHint {
+	trackTitle?: string;
+	source?: string;
+	sourceTrackId?: string;
+	providerArtistId?: string;
 }
 
 export interface ArtistProfile {
@@ -273,7 +306,7 @@ interface UnisonoAPI {
 		getLibrary: () => Promise<UnifiedTrack[]>;
 		getRelated: (providerId: string, trackId: string) => Promise<UnifiedTrack[]>;
 		findMusicVideo: (title: string, artist: string) => Promise<MusicVideoResult | null>;
-		getArtistProfile: (artistName: string) => Promise<ArtistProfile>;
+		getArtistProfile: (artistName: string, hint?: ArtistProfileHint) => Promise<ArtistProfile>;
 		getAlbumDetails: (
 			albumId: string,
 			source: string,
@@ -291,9 +324,11 @@ interface UnisonoAPI {
 				picture?: string;
 				fans?: number;
 				source: 'deezer' | 'soundcloud' | 'apple' | 'tracks';
+				providerArtistId?: string;
 			}>
 		>;
-		importUrl?: (url: string) => Promise<ImportedUrlResult | null>;
+		importUrl?: (url: string, importId?: string) => Promise<ImportedUrlResult | null>;
+		onImportProgress?: (cb: (ev: ImportUrlProgressEvent) => void) => () => void;
 	};
 	playlists: {
 		list: () => Promise<Playlist[]>;
@@ -338,6 +373,18 @@ interface UnisonoAPI {
 		getOffset: (artist: string, title: string) => Promise<number>;
 		setOffset: (artist: string, title: string, offsetMs: number) => Promise<boolean>;
 		searchByText: (snippet: string) => Promise<LyricsSearchHit[]>;
+		searchCandidates?: (query: string) => Promise<ManualLyricsCandidate[]>;
+		selectCandidate?: (
+			candidate: ManualLyricsCandidate,
+			targetArtist: string,
+			targetTitle: string
+		) => Promise<{
+			syncedLyrics?: string;
+			plainLyrics?: string;
+			source?: string;
+			error?: string;
+			offsetMs?: number;
+		}>;
 		translate?: (
 			lines: string[],
 			targetLang?: 'ru' | 'uk' | 'en'
@@ -676,7 +723,8 @@ export const unisono = {
 			getAPI().providers.getRelated(providerId, trackId),
 		findMusicVideo: (title: string, artist: string) =>
 			getAPI().providers.findMusicVideo(title, artist),
-		getArtistProfile: (artistName: string) => getAPI().providers.getArtistProfile(artistName),
+		getArtistProfile: (artistName: string, hint?: ArtistProfileHint) =>
+			getAPI().providers.getArtistProfile(artistName, hint),
 		getAlbumDetails: (
 			albumId: string,
 			source: string,
@@ -689,8 +737,10 @@ export const unisono = {
 			}
 		) => getAPI().providers.getAlbumDetails(albumId, source, fallbackMeta),
 		searchArtists: (query: string) => getAPI().providers.searchArtists(query),
-		importUrl: (url: string): Promise<ImportedUrlResult | null> =>
-			getAPI().providers.importUrl?.(url) ?? Promise.resolve(null),
+		importUrl: (url: string, importId?: string): Promise<ImportedUrlResult | null> =>
+			getAPI().providers.importUrl?.(url, importId) ?? Promise.resolve(null),
+		onImportProgress: (cb: (ev: ImportUrlProgressEvent) => void): (() => void) =>
+			getAPI().providers.onImportProgress?.(cb) ?? (() => undefined),
 	},
 
 	playlists: {
@@ -748,6 +798,21 @@ export const unisono = {
 		setOffset: (artist: string, title: string, offsetMs: number) =>
 			getAPI().lyrics.setOffset(artist, title, offsetMs),
 		searchByText: (snippet: string) => getAPI().lyrics.searchByText(snippet),
+		searchCandidates: (query: string): Promise<ManualLyricsCandidate[]> =>
+			getAPI().lyrics.searchCandidates?.(query) ?? Promise.resolve([]),
+		selectCandidate: (
+			candidate: ManualLyricsCandidate,
+			targetArtist: string,
+			targetTitle: string
+		): Promise<{
+			syncedLyrics?: string;
+			plainLyrics?: string;
+			source?: string;
+			error?: string;
+			offsetMs?: number;
+		}> =>
+			getAPI().lyrics.selectCandidate?.(candidate, targetArtist, targetTitle) ??
+			Promise.resolve({ error: 'API недоступен', offsetMs: 0 }),
 		translate: (lines: string[], targetLang?: 'ru' | 'uk' | 'en'): Promise<LyricsTranslateResult> =>
 			getAPI().lyrics.translate?.(lines, targetLang) ??
 			Promise.resolve({ detectedLang: 'auto', translations: [], romanizations: [] }),

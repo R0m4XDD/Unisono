@@ -370,9 +370,21 @@ export class ProviderRegistry {
 			}
 		);
 
-		ipcMain.handle('unisono:providers:getArtistProfile', async (_event, artistName: string) => {
-			return getArtistProfile(artistName, this);
-		});
+		ipcMain.handle(
+			'unisono:providers:getArtistProfile',
+			async (
+				_event,
+				artistName: string,
+				hint?: {
+					trackTitle?: string;
+					source?: string;
+					sourceTrackId?: string;
+					providerArtistId?: string;
+				}
+			) => {
+				return getArtistProfile(artistName, this, hint);
+			}
+		);
 
 		ipcMain.handle('unisono:providers:searchArtists', async (_event, query: string) => {
 			return searchArtists(query);
@@ -438,8 +450,19 @@ export class ProviderRegistry {
 			return this.getLibraryAll();
 		});
 
-		ipcMain.handle('unisono:providers:importUrl', async (_event, url: string) => {
-			return importMusicUrl(url, this);
+		ipcMain.handle('unisono:providers:importUrl', async (event, url: string, importId?: string) => {
+			return importMusicUrl(url, this, progress => {
+				try {
+					if (!event.sender.isDestroyed()) {
+						event.sender.send('unisono:providers:importProgress', {
+							...progress,
+							importId,
+						});
+					}
+				} catch {
+					// Ignore closed window
+				}
+			});
 		});
 
 		// On-the-fly Offline Audio Cache IPC

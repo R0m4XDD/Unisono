@@ -1,0 +1,175 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+	SlidersHorizontal,
+	Gamepad2,
+	Moon,
+	Briefcase,
+	Headphones,
+	Sparkles,
+	Check,
+	Plus,
+	ChevronDown,
+} from 'lucide-react';
+import { useProfilesStore, BUILTIN_PROFILES, type ProfileIconId } from '../store/profilesStore';
+import { cn } from '../lib/utils';
+
+function ProfileIcon({
+	icon,
+	size = 13,
+}: {
+	icon: ProfileIconId;
+	size?: number;
+}): React.ReactElement {
+	switch (icon) {
+		case 'gamepad':
+			return <Gamepad2 size={size} />;
+		case 'moon':
+			return <Moon size={size} />;
+		case 'briefcase':
+			return <Briefcase size={size} />;
+		case 'headphones':
+			return <Headphones size={size} />;
+		default:
+			return <Sparkles size={size} />;
+	}
+}
+
+export function ProfileSwitcherButton(): React.ReactElement {
+	const [open, setOpen] = useState(false);
+	const [creating, setCreating] = useState(false);
+	const [newName, setNewName] = useState('');
+	const wrapRef = useRef<HTMLDivElement>(null);
+
+	const customProfiles = useProfilesStore(s => s.customProfiles);
+	const activeProfileId = useProfilesStore(s => s.activeProfileId);
+	const applyProfile = useProfilesStore(s => s.applyProfile);
+	const saveCurrentAsProfile = useProfilesStore(s => s.saveCurrentAsProfile);
+
+	const allProfiles = [...BUILTIN_PROFILES, ...customProfiles];
+	const activeProfile = allProfiles.find(p => p.id === activeProfileId) ?? null;
+
+	useEffect(() => {
+		if (!open) return;
+		const onOutside = (e: MouseEvent): void => {
+			if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+				setOpen(false);
+				setCreating(false);
+			}
+		};
+		const onKey = (e: KeyboardEvent): void => {
+			if (e.key === 'Escape') {
+				setOpen(false);
+				setCreating(false);
+			}
+		};
+		document.addEventListener('mousedown', onOutside);
+		window.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('mousedown', onOutside);
+			window.removeEventListener('keydown', onKey);
+		};
+	}, [open]);
+
+	const handleQuickSave = (e: React.FormEvent): void => {
+		e.preventDefault();
+		if (!newName.trim()) return;
+		saveCurrentAsProfile(newName.trim());
+		setNewName('');
+		setCreating(false);
+	};
+
+	return (
+		<div ref={wrapRef} className="relative flex items-center">
+			<button
+				type="button"
+				onClick={() => setOpen(v => !v)}
+				className={cn(
+					'hidden sm:inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors border',
+					open || activeProfile
+						? 'bg-accent/15 border-accent/35 text-foreground hover:bg-accent/25'
+						: 'bg-muted/40 border-transparent text-muted-foreground hover:bg-foreground/10 hover:text-foreground'
+				)}
+				title="Профили настроек Unisono"
+			>
+				{activeProfile ? (
+					<ProfileIcon icon={activeProfile.icon} size={12} />
+				) : (
+					<SlidersHorizontal size={12} />
+				)}
+				<span className="max-w-[96px] truncate">{activeProfile?.name || 'Профили'}</span>
+				<ChevronDown size={11} className={cn('transition-transform', open && 'rotate-180')} />
+			</button>
+
+			{open && (
+				<div className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl border border-white/15 bg-card/95 backdrop-blur-2xl shadow-2xl p-2 z-[120] text-foreground">
+					<div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+						Профили настроек
+					</div>
+					<div className="space-y-0.5 max-h-64 overflow-y-auto mt-1">
+						{allProfiles.map(profile => {
+							const isActive = profile.id === activeProfileId;
+							return (
+								<button
+									key={profile.id}
+									type="button"
+									onClick={() => {
+										applyProfile(profile.id);
+										setOpen(false);
+									}}
+									className={cn(
+										'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors',
+										isActive
+											? 'bg-accent/20 text-foreground'
+											: 'hover:bg-white/10 text-foreground/85'
+									)}
+								>
+									<span className="w-6 h-6 rounded-lg bg-accent/15 text-accent flex items-center justify-center shrink-0">
+										<ProfileIcon icon={profile.icon} size={13} />
+									</span>
+									<div className="flex-1 min-w-0">
+										<p className="text-xs font-medium truncate">{profile.name}</p>
+										<p className="text-[10px] text-muted-foreground truncate">
+											{profile.description}
+										</p>
+									</div>
+									{isActive && <Check size={13} className="text-accent shrink-0" />}
+								</button>
+							);
+						})}
+					</div>
+
+					<div className="mt-2 pt-2 border-t border-white/10">
+						{creating ? (
+							<form onSubmit={handleQuickSave} className="flex items-center gap-1.5">
+								<input
+									type="text"
+									value={newName}
+									onChange={e => setNewName(e.target.value)}
+									placeholder="Название профиля..."
+									autoFocus
+									className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-background/85 border border-border/80 text-xs text-foreground focus:outline-none focus:border-accent"
+								/>
+								<button
+									type="submit"
+									disabled={!newName.trim()}
+									className="px-2.5 py-1.5 rounded-lg bg-accent text-accent-foreground text-xs font-medium disabled:opacity-45"
+								>
+									OK
+								</button>
+							</form>
+						) : (
+							<button
+								type="button"
+								onClick={() => setCreating(true)}
+								className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-accent font-medium transition-colors"
+							>
+								<Plus size={13} />
+								<span>Сохранить текущий как профиль</span>
+							</button>
+						)}
+					</div>
+				</div>
+			)}
+		</div>
+	);
+}

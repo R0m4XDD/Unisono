@@ -31,7 +31,24 @@ export function EdgeControlsBridge(): React.ReactElement | null {
 			const base = st.isMuted ? 0 : st.volume;
 			const next = Math.max(
 				0,
-				Math.min(1, Math.round((base + (e.deltaY < 0 ? 0.05 : -0.05)) * 100) / 100)
+				Math.min(
+					1,
+					Math.round(
+						(base +
+							(e.deltaY < 0
+								? Math.max(
+										1,
+										Math.min(100, useAudioStudioStore.getState().volumeStepPercent || 5)
+									) / 100
+								: -(
+										Math.max(
+											1,
+											Math.min(100, useAudioStudioStore.getState().volumeStepPercent || 5)
+										) / 100
+									))) *
+							100
+					) / 100
+				)
 			);
 			st.setVolume(next);
 			flash(next === 0 ? 'Без звука' : `Громкость ${Math.round(next * 100)}%`, next);

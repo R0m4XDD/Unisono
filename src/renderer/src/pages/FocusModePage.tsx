@@ -29,12 +29,16 @@ import {
 	Frame,
 	Waves,
 	Type,
+	Languages,
+	MicOff,
+	Search,
+	Edit3,
 } from 'lucide-react';
 import { EqualizerModal } from '../components/EqualizerPanel';
 import { MusicVideoStage } from '../components/MusicVideoStage';
 import { playerEngine } from '@renderer/audio/PlayerEngine';
 import { useEqStore } from '../store/eqStore';
-import { useHasActiveAudioFx } from '../store/audioStudioStore';
+import { useAudioStudioStore, useHasActiveAudioFx } from '../store/audioStudioStore';
 import { cn } from '@renderer/lib/utils';
 import usePlayerStore from '@renderer/store/playerStore';
 import { usePetStore } from '@renderer/store/petStore';
@@ -204,6 +208,93 @@ export function FocusModePage(): React.ReactElement {
 
 	const [showControls, setShowControls] = useState(true);
 	const [lyricsHidden, setLyricsHidden] = useState(false);
+	const karaokeMode = useAudioStudioStore(s => s.karaokeMode);
+	const setKaraokeMode = useAudioStudioStore(s => s.setKaraokeMode);
+	const [showFocusRomaji, setShowFocusRomaji] = useState<boolean>(() => {
+		try {
+			return localStorage.getItem('unisono-lyrics-romaji') === '1';
+		} catch {
+			return false;
+		}
+	});
+	const [showFocusTranslation, setShowFocusTranslation] = useState<boolean>(() => {
+		try {
+			return localStorage.getItem('unisono-lyrics-translate') === '1';
+		} catch {
+			return false;
+		}
+	});
+	const [focusTargetLang, setFocusTargetLang] = useState<'ru' | 'uk' | 'en'>(() => {
+		try {
+			const saved = localStorage.getItem('unisono-lyrics-lang');
+			return saved === 'uk' || saved === 'en' ? saved : 'ru';
+		} catch {
+			return 'ru';
+		}
+	});
+
+	useEffect(() => {
+		const syncPrefs = (): void => {
+			try {
+				setShowFocusRomaji(localStorage.getItem('unisono-lyrics-romaji') === '1');
+				setShowFocusTranslation(localStorage.getItem('unisono-lyrics-translate') === '1');
+				const lang = localStorage.getItem('unisono-lyrics-lang');
+				setFocusTargetLang(lang === 'uk' || lang === 'en' ? lang : 'ru');
+			} catch {
+				// Ignore storage errors
+			}
+		};
+		window.addEventListener('unisono:lyrics:prefs', syncPrefs);
+		return () => window.removeEventListener('unisono:lyrics:prefs', syncPrefs);
+	}, []);
+
+	const toggleFocusRomaji = (): void => {
+		const next = !showFocusRomaji;
+		setShowFocusRomaji(next);
+		try {
+			localStorage.setItem('unisono-lyrics-romaji', next ? '1' : '0');
+		} catch {
+			// Ignore storage errors
+		}
+		window.dispatchEvent(new Event('unisono:lyrics:prefs'));
+	};
+
+	const toggleFocusTranslation = (): void => {
+		const next = !showFocusTranslation;
+		setShowFocusTranslation(next);
+		try {
+			localStorage.setItem('unisono-lyrics-translate', next ? '1' : '0');
+		} catch {
+			// Ignore storage errors
+		}
+		window.dispatchEvent(new Event('unisono:lyrics:prefs'));
+	};
+
+	const cycleFocusTargetLang = (): void => {
+		const order: Array<'ru' | 'uk' | 'en'> = ['ru', 'uk', 'en'];
+		const next = order[(order.indexOf(focusTargetLang) + 1) % order.length];
+		setFocusTargetLang(next);
+		try {
+			localStorage.setItem('unisono-lyrics-lang', next);
+		} catch {
+			// Ignore storage errors
+		}
+		window.dispatchEvent(new Event('unisono:lyrics:prefs'));
+	};
+
+	const triggerFocusLyricsSearch = (): void => {
+		setLyricsHidden(false);
+		window.dispatchEvent(
+			new CustomEvent('unisono:lyrics:openSearch', { detail: { variant: 'focus' } })
+		);
+	};
+
+	const triggerFocusLyricsEditor = (): void => {
+		setLyricsHidden(false);
+		window.dispatchEvent(
+			new CustomEvent('unisono:lyrics:openEditor', { detail: { variant: 'focus' } })
+		);
+	};
 	const [visualizerMode, , cycleVisualizer] = useVisualizerMode();
 	const [artworkError, setArtworkError] = useState(false);
 	const [now, setNow] = useState(() => new Date());
@@ -288,6 +379,15 @@ export function FocusModePage(): React.ReactElement {
 				void togglePlay();
 			} else if (e.key.toLowerCase() === 'm') {
 				toggleMute();
+			} else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+				e.preventDefault();
+				const st = usePlayerStore.getState();
+				const step =
+					Math.max(1, Math.min(100, useAudioStudioStore.getState().volumeStepPercent || 5)) / 100;
+				const base = st.isMuted ? 0 : st.volume;
+				const delta = e.key === 'ArrowUp' ? step : -step;
+				const next = Math.max(0, Math.min(1, Math.round((base + delta) * 100) / 100));
+				st.setVolume(next);
 			}
 		};
 
@@ -588,6 +688,89 @@ export function FocusModePage(): React.ReactElement {
 						<X size={18} />
 					</button>
 				</div>
+
+				{(focusStyle === 'split' || focusStyle === 'kinetic') && !lyricsHidden && (
+					<div
+						className={cn(
+							'mt-2 flex justify-center shrink-0 transition-opacity duration-500',
+							showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
+						)}
+					>
+						<div className="inline-flex flex-wrap items-center justify-center gap-1 px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-xl border border-white/15 shadow-lg">
+							<button
+								type="button"
+								onClick={toggleFocusRomaji}
+								className={cn(
+									'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs transition-colors',
+									showFocusRomaji
+										? 'bg-accent/25 text-accent border border-accent/45 font-medium'
+										: 'text-white/75 hover:text-white hover:bg-white/10'
+								)}
+								title="Ромадзи / транскрипция произношения"
+							>
+								<span className="font-mono text-[10px] font-bold">Aa</span>
+								<span>Ромадзи</span>
+							</button>
+							<button
+								type="button"
+								onClick={toggleFocusTranslation}
+								className={cn(
+									'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs transition-colors',
+									showFocusTranslation
+										? 'bg-accent/25 text-accent border border-accent/45 font-medium'
+										: 'text-white/75 hover:text-white hover:bg-white/10'
+								)}
+								title="Построчный перевод текста"
+							>
+								<Languages size={12} />
+								<span>Перевод</span>
+							</button>
+							{showFocusTranslation && (
+								<button
+									type="button"
+									onClick={cycleFocusTargetLang}
+									className="px-2 py-1 rounded-full text-[10px] font-mono font-bold uppercase bg-white/15 hover:bg-white/25 text-white transition-colors"
+									title="Переключить язык перевода (RU / UK / EN)"
+								>
+									{focusTargetLang}
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={() => setKaraokeMode(!karaokeMode)}
+								className={cn(
+									'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs transition-colors',
+									karaokeMode
+										? 'bg-pink-500/25 text-pink-200 border border-pink-400/45 font-medium'
+										: 'text-white/75 hover:text-white hover:bg-white/10'
+								)}
+								title="Караоке / приглушить вокал"
+							>
+								<MicOff size={12} />
+								<span>Караоке</span>
+							</button>
+							<div className="h-3.5 w-px bg-white/15 mx-0.5" />
+							<button
+								type="button"
+								onClick={triggerFocusLyricsSearch}
+								className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-white/75 hover:text-white hover:bg-white/10 transition-colors"
+								title="Найти текст вручную"
+							>
+								<Search size={12} />
+								<span>Найти текст</span>
+							</button>
+							<button
+								type="button"
+								onClick={triggerFocusLyricsEditor}
+								className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-white/75 hover:text-white hover:bg-white/10 transition-colors"
+								title="Вставить или отредактировать текст вручную"
+							>
+								<Edit3 size={12} />
+								<span>Правка</span>
+							</button>
+						</div>
+					</div>
+				)}
 
 				{/* Центральная сцена — зависит от выбранного стиля */}
 				<div className="flex-1 min-h-0 flex items-center justify-center py-4">
@@ -984,7 +1167,19 @@ export function FocusModePage(): React.ReactElement {
 								{formatTime(currentTime)}
 							</span>
 
-							<div className="relative flex-1 h-4 flex items-center group">
+							<div
+								className="relative flex-1 h-4 flex items-center group"
+								onWheel={e => {
+									const step =
+										Math.max(
+											1,
+											Math.min(100, useAudioStudioStore.getState().volumeStepPercent || 5)
+										) / 100;
+									const base = isMuted ? 0 : volume;
+									const next = Math.round((base + (e.deltaY > 0 ? -step : step)) * 100) / 100;
+									setVolume(Math.max(0, Math.min(1, next)));
+								}}
+							>
 								<div className="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
 									<div
 										className="h-full bg-white rounded-full transition-[width] duration-150"

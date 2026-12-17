@@ -36,7 +36,13 @@ import {
 } from './scanner';
 import { folderWatcher } from './folderWatcher';
 import { UnifiedTrack, TrackSource, ProviderId } from '../../shared/types';
-import { fetchLyrics, searchTracksByLyrics } from '../providers/LyricsProvider';
+import {
+	fetchLyrics,
+	searchTracksByLyrics,
+	searchLyricsCandidates,
+	resolveAndCacheLyricsCandidate,
+	type ManualLyricsCandidate,
+} from '../providers/LyricsProvider';
 import { getProviderRegistry } from '../providers/ProviderRegistry';
 import crypto from 'crypto';
 
@@ -193,8 +199,36 @@ export function registerLibraryHandlers(): void {
 	});
 
 	// Playlists IPC handlers
+	const computeAutoCovers = (
+		playlistId: string,
+		coverDataUrl: string | null
+	): string[] | undefined => {
+		if (coverDataUrl || playlistId === SYSTEM_PLAYLIST_ID) return undefined;
+		const pts = getPlaylistTracks(playlistId);
+		if (pts.length === 0) return undefined;
+		const allDbTracks = getAllTracks();
+		const trackMap = new Map(allDbTracks.map(t => [normalizeTrackId(t.id), t]));
+		const streamingFavorites = getStreamingFavorites();
+		const streamingMap = new Map(streamingFavorites.map(sf => [normalizeTrackId(sf.id), sf]));
+		const covers: string[] = [];
+		const seen = new Set<string>();
+		for (const pt of pts) {
+			const tid = normalizeTrackId(pt.trackId);
+			const cov = trackMap.get(tid)?.coverDataUrl || streamingMap.get(tid)?.cover || '';
+			if (cov && !seen.has(cov)) {
+				seen.add(cov);
+				covers.push(cov);
+				if (covers.length >= 4) break;
+			}
+		}
+		return covers.length > 0 ? covers : undefined;
+	};
+
 	ipcMain.handle('unisono:playlists:list', async () => {
-		return getPlaylists();
+		return getPlaylists().map(p => ({
+			...p,
+			autoCovers: computeAutoCovers(p.id, p.coverDataUrl),
+		}));
 	});
 
 	ipcMain.handle('unisono:playlists:create', async (_event, name: string) => {
@@ -456,6 +490,7 @@ export function registerLibraryHandlers(): void {
 			name: playlist.name,
 			description: playlist.description,
 			coverDataUrl: playlist.coverDataUrl,
+			autoCovers: computeAutoCovers(playlist.id, playlist.coverDataUrl),
 			createdAt: playlist.createdAt,
 			isSystem: playlist.isSystem,
 			position: playlist.position,
@@ -775,6 +810,27 @@ export function registerLibraryHandlers(): void {
 			return 0;
 		}
 	});
+
+	ipcMain.handle('unisono:lyrics:searchCandidates', async (_event, query: string) => {
+		try {
+			return await searchLyricsCandidates(query);
+		} catch (error) {
+			console.error('Failed to search lyrics candidates:', error);
+			return [];
+		}
+	});
+
+	ipcMain.handle(
+		'unisono:lyrics:selectCandidate',
+		async (_event, candidate: ManualLyricsCandidate, targetArtist: string, targetTitle: string) => {
+			try {
+				return await resolveAndCacheLyricsCandidate(candidate, targetArtist, targetTitle);
+			} catch (error) {
+				console.error('Failed to select lyrics candidate:', error);
+				return { error: 'Не удалось загрузить текст', offsetMs: 0 };
+			}
+		}
+	);
 
 	ipcMain.handle('unisono:lyrics:searchByText', async (_event, snippet: string) => {
 		try {

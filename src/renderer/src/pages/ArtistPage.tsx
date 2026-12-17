@@ -1,5 +1,5 @@
 ﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
 	ArrowLeft,
 	Play,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import usePlayerStore, { Track } from '../store/playerStore';
 import { useFollowedArtistsStore } from '../store/followedArtistsStore';
+import { useListeningStatsStore } from '../store/listeningStatsStore';
 import {
 	useBlacklistStore,
 	isArtistBlacklisted,
@@ -33,7 +34,7 @@ import { useEffectiveLayout } from '@renderer/store/themeStore';
 import { unisono, ArtistProfile } from '../unisono';
 import { UnifiedTrack, TrackSource } from '../../../shared/types';
 import { formatTime } from '../components/layout/PlayerBar';
-import { ArtistLinks } from '../components/ArtistLinks';
+import { ArtistLinks, splitArtists } from '../components/ArtistLinks';
 import { cn } from '../lib/utils';
 
 const PLAY_PRIORITY = ['ytmusic', 'soundcloud', 'deezer', 'spotify', 'local'];
@@ -165,6 +166,11 @@ function PlaylistPicker({
 export function ArtistPage(): React.ReactElement {
 	const { name = '' } = useParams<{ name: string }>();
 	const artistQuery = decodeURIComponent(name);
+	const [searchParams] = useSearchParams();
+	const hintTrack = searchParams.get('track') || undefined;
+	const hintSource = searchParams.get('source') || undefined;
+	const hintTrackId = searchParams.get('trackId') || undefined;
+	const hintArtistId = searchParams.get('artistId') || undefined;
 	const navigate = useNavigate();
 	const layoutMode = useEffectiveLayout();
 
@@ -223,8 +229,49 @@ export function ArtistPage(): React.ReactElement {
 		setAvatarError(false);
 		setFallbackCoverError(false);
 
+		const normArtist = (v: string): string =>
+			v
+				.toLowerCase()
+				.replace(/^#/, '')
+				.replace(/[^a-zа-яёіїєґ0-9]+/gi, '');
+		const targetNorm = normArtist(artistQuery);
+
+		let resolvedHint:
+			| { trackTitle?: string; source?: string; sourceTrackId?: string; providerArtistId?: string }
+			| undefined =
+			hintTrack || hintSource || hintTrackId || hintArtistId
+				? {
+						trackTitle: hintTrack,
+						source: hintSource,
+						sourceTrackId: hintTrackId,
+						providerArtistId: hintArtistId,
+					}
+				: undefined;
+
+		// Если URL без параметров — подтягиваем контекст из текущего трека (если это тот же артист)
+		if (!resolvedHint) {
+			const playing = usePlayerStore.getState().currentTrack;
+			if (playing && splitArtists(playing.artist || '').some(a => normArtist(a) === targetNorm)) {
+				const primarySrc = playing.sources?.[0];
+				resolvedHint = {
+					trackTitle: playing.title,
+					source: primarySrc?.providerId,
+					sourceTrackId: primarySrc?.trackId || primarySrc?.providerTrackId || playing.id,
+				};
+			}
+		}
+		if (!resolvedHint) {
+			const events = useListeningStatsStore.getState().events;
+			const recentMatch = events.find(ev =>
+				splitArtists(ev.artist || '').some(a => normArtist(a) === targetNorm)
+			);
+			if (recentMatch?.title) {
+				resolvedHint = { trackTitle: recentMatch.title };
+			}
+		}
+
 		unisono.providers
-			.getArtistProfile(artistQuery)
+			.getArtistProfile(artistQuery, resolvedHint)
 			.then(data => {
 				if (!cancelled) {
 					setProfile(data);
@@ -245,7 +292,7 @@ export function ArtistPage(): React.ReactElement {
 		return () => {
 			cancelled = true;
 		};
-	}, [artistQuery, updateArtistPicture]);
+	}, [artistQuery, hintTrack, hintSource, hintTrackId, hintArtistId, updateArtistPicture]);
 
 	const buildResolvedTrack = useCallback(
 		async (unified: UnifiedTrack): Promise<Track | null> => {
@@ -431,7 +478,14 @@ export function ArtistPage(): React.ReactElement {
 						{track.title}
 					</p>
 					<div className="text-xs text-muted-foreground truncate">
-						<ArtistLinks artists={track.artists} />
+						<ArtistLinks
+							artists={track.artists}
+							trackTitle={track.title}
+							source={badgeProvider || track.sources?.[0]?.providerId}
+							sourceTrackId={
+								track?.sources?.[0]?.trackId || track?.sources?.[0]?.providerTrackId || track?.id
+							}
+						/>
 						{track.album && <span className="opacity-65"> • {track.album}</span>}
 					</div>
 				</div>

@@ -52,6 +52,7 @@ import {
 import { cn } from '@renderer/lib/utils';
 import { EqualizerPanel } from '../components/EqualizerPanel';
 import { BlacklistSettingsCard } from '../components/BlacklistSettingsCard';
+import { ProfilesSettingsCard } from '../components/ProfilesSettingsCard';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { unisono, type RemoteServerInfo, type AudioCacheStats } from '../unisono';
 import {
@@ -74,7 +75,7 @@ import { usePetStore, PetSpecies, PET_LEVEL_TIERS, computePetLevel } from '../st
 import { useListeningStatsStore } from '../store/listeningStatsStore';
 import usePlayerStore, { LyricsMode, WaveMode } from '../store/playerStore';
 import { useAudioStudioStore, type GameOverlayPosition } from '../store/audioStudioStore';
-import { useLibraryStore } from '../store/libraryStore';
+import { useImportToastStore } from '../store/importToastStore';
 
 interface ProviderInfo {
 	id: string;
@@ -310,6 +311,8 @@ export function SettingsPage() {
 		setGameOverlayPosition,
 		setGameOverlayDurationSec,
 		setClipboardWatchEnabled,
+		volumeStepPercent,
+		setVolumeStepPercent,
 		setEdgeControlsEnabled,
 		setGameRulesEnabled,
 		setGameEcoMode,
@@ -334,48 +337,29 @@ export function SettingsPage() {
 		setImportBusy(true);
 		setImportResult(null);
 		try {
-			const res = await unisono.providers.importUrl(url);
-			if (!res || res.tracks.length === 0) {
+			const outcome = await useImportToastStore.getState().startImport(url);
+			if (!outcome.ok) {
 				setImportResult({
 					ok: false,
-					text: 'Не удалось распознать треки по этой ссылке. Проверь, что плейлист публичный (YouTube, SoundCloud или Spotify).',
+					text:
+						outcome.error ||
+						'Не удалось распознать треки по этой ссылке. Проверь, что плейлист публичный (YouTube, SoundCloud или Spotify).',
 				});
 				return;
 			}
-			if (res.kind === 'track' && res.tracks.length === 1) {
-				const ut = res.tracks[0];
-				const artistName = ut.artists?.join(', ') || 'Неизвестный исполнитель';
-				usePlayerStore.getState().playFromList(
-					[
-						{
-							id: ut.id,
-							title: ut.title,
-							artist: artistName,
-							album: ut.album,
-							duration: ut.duration,
-							artwork: ut.cover,
-							url: '',
-							sources: ut.sources,
-						},
-					],
-					0
-				);
+			if (outcome.kind === 'track' && outcome.track) {
+				const artistName = outcome.track.artists?.join(', ') || 'Неизвестный исполнитель';
 				setImportResult({
 					ok: true,
-					text: `Включили трек «${ut.title}» — ${artistName}`,
+					text: `Включили трек «${outcome.track.title}» — ${artistName}`,
 				});
 				setImportUrlInput('');
 				return;
 			}
-			const playlist = await unisono.playlists.create(res.name || 'Импорт по ссылке');
-			for (const tr of res.tracks) {
-				await unisono.playlists.addTrack(playlist.id, tr);
-			}
-			await useLibraryStore.getState().loadPlaylists();
 			setImportResult({
 				ok: true,
-				text: `Импортировано ${res.tracks.length} треков в плейлист «${playlist.name}»`,
-				playlistId: playlist.id,
+				text: `Импортировано ${outcome.tracksCount ?? 0} треков в плейлист «${outcome.playlistName ?? 'Плейлист'}»`,
+				playlistId: outcome.playlistId,
 			});
 			setImportUrlInput('');
 		} catch (err) {
@@ -1621,6 +1605,16 @@ export function SettingsPage() {
 						</div>
 					)}
 
+					{/* === ПЛЕЕР: Профили настроек === */}
+					{showSection(
+						'playback',
+						'профили настроек пресеты игры ночь работа аудиофил eco тема эквалайзер громкость'
+					) && (
+						<div className={`${CARD_CLS} p-5`}>
+							<ProfilesSettingsCard />
+						</div>
+					)}
+
 					{/* === ПЛЕЕР: Геймерский оверлей, кроссфейд, приватный режим и импорт === */}
 					{showSection(
 						'playback',
@@ -1810,6 +1804,53 @@ export function SettingsPage() {
 										/>
 										<div className="w-10 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-accent rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent" />
 									</label>
+								</div>
+
+								{/* Шаг изменения громкости (колёсико + хоткеи) */}
+								<div className="p-3.5 rounded-xl bg-background/75 border border-border/70 space-y-2.5">
+									<div className="flex items-start justify-between gap-3">
+										<div>
+											<span className="text-sm font-medium text-foreground block">
+												Шаг изменения громкости
+											</span>
+											<p className="text-xs text-foreground/70">
+												На сколько процентов меняется звук от колёсика мыши и клавиш Alt+= / Alt+-
+												(от 1% до 100%)
+											</p>
+										</div>
+										<div className="flex items-center gap-1.5 shrink-0">
+											<input
+												type="number"
+												min={1}
+												max={100}
+												value={volumeStepPercent}
+												onChange={e => {
+													const val = Number.parseInt(e.target.value, 10);
+													if (Number.isFinite(val)) setVolumeStepPercent(val);
+												}}
+												aria-label="Шаг громкости в процентах"
+												className="w-16 px-2 py-1 rounded-lg bg-card/90 border border-border/80 text-xs font-mono text-center text-foreground focus:outline-none focus:border-accent"
+											/>
+											<span className="text-xs font-mono text-muted-foreground">%</span>
+										</div>
+									</div>
+									<div className="flex flex-wrap items-center gap-1.5">
+										{[1, 2, 3, 5, 10, 25, 50, 100].map(stepVal => (
+											<button
+												key={stepVal}
+												type="button"
+												onClick={() => setVolumeStepPercent(stepVal)}
+												className={cn(
+													'px-2.5 py-1 rounded-lg text-xs font-mono transition-colors border',
+													volumeStepPercent === stepVal
+														? 'bg-accent text-accent-foreground border-accent font-semibold'
+														: 'bg-card/80 text-foreground/80 border-border/70 hover:bg-muted'
+												)}
+											>
+												±{stepVal}%
+											</button>
+										))}
+									</div>
 								</div>
 							</div>
 

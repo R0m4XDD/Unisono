@@ -62,7 +62,7 @@ export function Sidebar({ collapsed: collapsedProp, onToggle, railMode = false }
 	const [width, setWidth] = useState<number>(240);
 	const [providers, setProviders] = useState<ProviderStatus[]>([]);
 	const [showProvidersPopover, setShowProvidersPopover] = useState(false);
-	const [playlists, setPlaylists] = useState<Playlist[]>([]);
+
 	const [creatingPlaylist, setCreatingPlaylist] = useState(false);
 	const [newPlaylistName, setNewPlaylistName] = useState('');
 	const [editingPlaylistId, setEditingPlaylistId] = useState<string | null>(null);
@@ -79,21 +79,27 @@ export function Sidebar({ collapsed: collapsedProp, onToggle, railMode = false }
 	});
 	const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
 
-	const { reorderPlaylists, setPlaylists: setPlaylistsStore } = useLibraryStore();
+	const playlists = useLibraryStore(s => s.playlists);
+	const setPlaylists = useLibraryStore(s => s.setPlaylists);
+	const setPlaylistsStore = setPlaylists;
+	const reorderPlaylists = useLibraryStore(s => s.reorderPlaylists);
+	const loadPlaylistsStore = useLibraryStore(s => s.loadPlaylists);
 
-	// Load playlists
+	// Live playlists sync (updates immediately on import, create, rename, delete)
 	useEffect(() => {
-		const loadPlaylists = async () => {
-			try {
-				const data = await unisono.playlists.list();
-				setPlaylists(data);
-				setPlaylistsStore(data);
-			} catch (e) {
+		const refreshPlaylists = (): void => {
+			void loadPlaylistsStore().catch(e => {
 				console.error('Failed to load playlists:', e);
-			}
+			});
 		};
-		loadPlaylists();
-	}, [setPlaylistsStore]);
+		refreshPlaylists();
+		window.addEventListener('unisono:library:mutated', refreshPlaylists);
+		window.addEventListener('unisono:library:synced', refreshPlaylists);
+		return () => {
+			window.removeEventListener('unisono:library:mutated', refreshPlaylists);
+			window.removeEventListener('unisono:library:synced', refreshPlaylists);
+		};
+	}, [loadPlaylistsStore]);
 
 	// Save width
 	useEffect(() => {
@@ -222,6 +228,7 @@ export function Sidebar({ collapsed: collapsedProp, onToggle, railMode = false }
 		setPlaylists((prev: Playlist[]) => prev.filter((p: Playlist) => p.id !== playlistId));
 		setPlaylistsStore((prev: Playlist[]) => prev.filter((p: Playlist) => p.id !== playlistId));
 		setShowDeleteConfirm(null);
+		window.dispatchEvent(new CustomEvent('unisono:library:mutated'));
 	};
 
 	const cancelDelete = () => {

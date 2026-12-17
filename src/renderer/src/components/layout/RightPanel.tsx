@@ -389,7 +389,16 @@ export function RightPanel({ collapsed, onToggle }: { collapsed: boolean; onTogg
 												{currentTrack.title}
 											</h3>
 											<p className="text-sm text-muted-foreground truncate mt-0.5">
-												<ArtistLinks artists={currentTrack.artist} />
+												<ArtistLinks
+													artists={currentTrack.artist}
+													trackTitle={currentTrack.title}
+													source={currentTrack.sources?.[0]?.providerId}
+													sourceTrackId={
+														currentTrack?.sources?.[0]?.trackId ||
+														currentTrack?.sources?.[0]?.providerTrackId ||
+														currentTrack?.id
+													}
+												/>
 											</p>
 										</div>
 										<div className="flex items-center gap-1 shrink-0 pt-0.5">

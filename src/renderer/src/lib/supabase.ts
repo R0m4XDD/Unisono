@@ -103,30 +103,45 @@ export function saveSupabaseConfig(cfg: SupabaseConfig): void {
 	}
 }
 
-let cachedClient: SupabaseClient | null = null;
-let cachedKey = '';
+interface GlobalSupabaseHolder {
+	__unisonoSupabaseClient?: SupabaseClient;
+	__unisonoSupabaseKey?: string;
+}
+
+const globalSupa = globalThis as unknown as GlobalSupabaseHolder;
 
 export function getSupabaseClient(): SupabaseClient {
 	const cfg = loadSupabaseConfig();
 	const sig = `${cfg.url}::${cfg.anonKey}`;
-	if (cachedClient && cachedKey === sig) return cachedClient;
+	if (globalSupa.__unisonoSupabaseClient && globalSupa.__unisonoSupabaseKey === sig) {
+		return globalSupa.__unisonoSupabaseClient;
+	}
 
-	cachedClient = createClient(cfg.url, cfg.anonKey, {
+	const client = createClient(cfg.url, cfg.anonKey, {
 		auth: {
 			persistSession: true,
 			autoRefreshToken: true,
 			detectSessionInUrl: false,
 		},
 	});
-	cachedKey = sig;
-	return cachedClient;
+	globalSupa.__unisonoSupabaseClient = client;
+	globalSupa.__unisonoSupabaseKey = sig;
+	return client;
 }
 
 export async function getCurrentSupabaseUser(): Promise<User | null> {
 	const supabase = getSupabaseClient();
-	const { data, error } = await supabase.auth.getUser();
-	if (error) return null;
-	return data.user ?? null;
+	const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+	if (sessionErr) {
+		if (/refresh|invalid|token/i.test(sessionErr.message || '')) {
+			await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+		}
+		return null;
+	}
+	if (!sessionData.session) {
+		return null;
+	}
+	return sessionData.session.user ?? null;
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {

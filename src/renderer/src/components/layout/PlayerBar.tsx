@@ -31,6 +31,7 @@ import { MusicVideoStage } from '../MusicVideoStage';
 import { TrackCardExporterModal } from '../TrackCardExporterModal';
 import { UnisonoActionDeck } from '../UnisonoActionDeck';
 import { useEqStore } from '../../store/eqStore';
+import { buildArtistUrl } from '../ArtistLinks';
 
 export const formatTime = (seconds: number): string => {
 	const mins = Math.floor(seconds / 60);
@@ -45,7 +46,13 @@ function toProviderId(id?: string): UnifiedTrack['providerId'] {
 	return 'ytmusic';
 }
 
-const VOLUME_STEP = 0.04;
+function splitArtists(raw: string): string[] {
+	const parts = raw
+		.split(/\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|×)\s*/i)
+		.map(p => p.trim())
+		.filter(Boolean);
+	return parts.length > 0 ? parts : [raw.trim()];
+}
 
 export function PlayerBar() {
 	const [isLiking, setIsLiking] = useState(false);
@@ -155,8 +162,10 @@ export function PlayerBar() {
 	};
 
 	const handleVolumeWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-		e.preventDefault();
-		const next = (isMuted ? 0 : volume) + (e.deltaY > 0 ? -VOLUME_STEP : VOLUME_STEP);
+		const step =
+			Math.max(1, Math.min(100, useAudioStudioStore.getState().volumeStepPercent || 5)) / 100;
+		const base = isMuted ? 0 : volume;
+		const next = Math.round((base + (e.deltaY > 0 ? -step : step)) * 100) / 100;
 		setVolume(Math.max(0, Math.min(1, next)));
 	};
 
@@ -204,9 +213,38 @@ export function PlayerBar() {
 					>
 						{currentTrack?.title || 'Нет трека'}
 					</p>
-					<p className="text-muted-foreground text-xs truncate" title={currentTrack?.artist}>
-						{currentTrack?.artist || '—'}
-					</p>
+					{currentTrack?.artist ? (
+						<div
+							className="text-muted-foreground text-xs truncate"
+							title={`Открыть исполнителя: ${currentTrack.artist}`}
+						>
+							{splitArtists(currentTrack.artist).map((artistName, idx, arr) => (
+								<React.Fragment key={`${artistName}-${idx}`}>
+									<button
+										type="button"
+										onClick={() =>
+											navigate(
+												buildArtistUrl(artistName, {
+													trackTitle: currentTrack.title,
+													source: currentTrack.sources?.[0]?.providerId,
+													sourceTrackId:
+														currentTrack.sources?.[0]?.trackId ||
+														currentTrack.sources?.[0]?.providerTrackId ||
+														currentTrack.id,
+												})
+											)
+										}
+										className="hover:text-accent hover:underline cursor-pointer transition-colors"
+									>
+										{artistName}
+									</button>
+									{idx < arr.length - 1 && <span>, </span>}
+								</React.Fragment>
+							))}
+						</div>
+					) : (
+						<p className="text-muted-foreground text-xs truncate">—</p>
+					)}
 				</div>
 				<div className="flex items-center gap-0.5 shrink-0">
 					<button

@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
 	Music,
@@ -200,6 +201,8 @@ export function PlaylistPage() {
 	} | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [showEditModal, setShowEditModal] = useState(false);
+	const [showDeleteModal, setShowDeleteModal] = useState(false);
+	const [deleting, setDeleting] = useState(false);
 	const playFromList = usePlayerStore(s => s.playFromList);
 	const currentTrack = usePlayerStore(s => s.currentTrack);
 
@@ -210,12 +213,7 @@ export function PlaylistPage() {
 		reorderTracksOptimistic,
 		reorderPlaylistTracks,
 		updatePlaylistMeta,
-		draggedTrackId,
-		setDraggedTrackId,
-		dragOverTrackId,
-		setDragOverTrackId,
-		dragInsertIndex,
-		setDragInsertIndex,
+		deletePlaylist,
 	} = useLibraryStore();
 
 	interface Playlist {
@@ -285,10 +283,136 @@ export function PlaylistPage() {
 		}
 	};
 
-	const handleDragStart = (e: React.DragEvent, trackId: string) => {
-		e.dataTransfer.effectAllowed = 'move';
-		e.dataTransfer.setData('application/x-track-id', trackId);
-		setDraggedTrackId(trackId);
+	const scrollContainerRef = useRef<HTMLDivElement>(null);
+	const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+	const justDraggedRef = useRef(false);
+	const [pointerDrag, setPointerDrag] = useState<{
+		trackId: string;
+		fromIndex: number;
+		insertIndex: number;
+		clientX: number;
+		clientY: number;
+		title: string;
+		artist: string;
+		cover?: string;
+	} | null>(null);
+
+	const handleTrackPointerDown = (
+		e: React.PointerEvent<HTMLDivElement>,
+		track: UnifiedTrack,
+		index: number
+	): void => {
+		if (playlist?.id === 'favorites' || e.button !== 0) return;
+		const targetEl = e.target as HTMLElement;
+		const isHandle = Boolean(targetEl.closest('[data-drag-handle]'));
+		if (!isHandle && targetEl.closest('button, a, input')) return;
+
+		const startX = e.clientX;
+		const startY = e.clientY;
+		const threshold = isHandle ? 2 : 6;
+		let active = false;
+		let currentInsert = index;
+		let rafId: number | null = null;
+		let latestX = startX;
+		let latestY = startY;
+
+		const calcInsertIndex = (clientY: number): number => {
+			const count = tracks.length;
+			for (let i = 0; i < count; i++) {
+				const row = rowRefs.current[i];
+				if (!row) continue;
+				const rect = row.getBoundingClientRect();
+				if (clientY < rect.top + rect.height / 2) {
+					return i;
+				}
+			}
+			return count;
+		};
+
+		const commitVisual = (): void => {
+			rafId = null;
+			if (!active) return;
+
+			// Мягкая автопрокрутка при подходе курсора к краям списка
+			const scroller = scrollContainerRef.current;
+			if (scroller) {
+				const sRect = scroller.getBoundingClientRect();
+				const edge = 56;
+				if (latestY < sRect.top + edge) {
+					scroller.scrollTop -= Math.max(4, Math.round((sRect.top + edge - latestY) * 0.35));
+				} else if (latestY > sRect.bottom - edge) {
+					scroller.scrollTop += Math.max(4, Math.round((latestY - (sRect.bottom - edge)) * 0.35));
+				}
+			}
+
+			currentInsert = calcInsertIndex(latestY);
+			setPointerDrag({
+				trackId: track.id,
+				fromIndex: index,
+				insertIndex: currentInsert,
+				clientX: latestX,
+				clientY: latestY,
+				title: track.title,
+				artist: track.artists.join(', '),
+				cover: track.cover,
+			});
+		};
+
+		const onMove = (ev: PointerEvent): void => {
+			latestX = ev.clientX;
+			latestY = ev.clientY;
+			if (!active) {
+				if (Math.hypot(latestX - startX, latestY - startY) < threshold) return;
+				active = true;
+				justDraggedRef.current = true;
+				document.body.style.userSelect = 'none';
+				document.body.style.cursor = 'grabbing';
+			}
+			if (rafId === null) {
+				rafId = window.requestAnimationFrame(commitVisual);
+			}
+		};
+
+		const cleanup = (): void => {
+			window.removeEventListener('pointermove', onMove);
+			window.removeEventListener('pointerup', onUp);
+			window.removeEventListener('pointercancel', onCancel);
+			if (rafId !== null) {
+				window.cancelAnimationFrame(rafId);
+				rafId = null;
+			}
+			document.body.style.userSelect = '';
+			document.body.style.cursor = '';
+			setPointerDrag(null);
+			if (active) {
+				window.setTimeout(() => {
+					justDraggedRef.current = false;
+				}, 80);
+			}
+		};
+
+		const onCancel = (): void => {
+			cleanup();
+		};
+
+		const onUp = (): void => {
+			if (active && playlist) {
+				const rawInsert = calcInsertIndex(latestY);
+				const targetIdx = rawInsert > index ? rawInsert - 1 : rawInsert;
+				if (targetIdx !== index && targetIdx >= 0 && targetIdx < tracks.length) {
+					const newTrackIds = tracks.map(t => t.id).filter(tid => tid !== track.id);
+					newTrackIds.splice(targetIdx, 0, track.id);
+					// Мгновенное обновление UI + неблокирующее сохранение в БД
+					reorderTracksOptimistic(newTrackIds);
+					void reorderPlaylistTracks(playlist.id, newTrackIds);
+				}
+			}
+			cleanup();
+		};
+
+		window.addEventListener('pointermove', onMove);
+		window.addEventListener('pointerup', onUp);
+		window.addEventListener('pointercancel', onCancel);
 	};
 
 	const readTrackFromDrag = (e: React.DragEvent): UnifiedTrack | null => {
@@ -311,57 +435,18 @@ export function PlaylistPage() {
 		return null;
 	};
 
-	const handleDragOver = (e: React.DragEvent, index: number) => {
-		e.preventDefault();
-		e.stopPropagation();
-
-		const hasTrackId = e.dataTransfer.types.includes('application/x-track-id');
+	const handleExternalDragOver = (e: React.DragEvent): void => {
 		const hasJson =
 			e.dataTransfer.types.includes('application/json') ||
 			e.dataTransfer.types.includes('text/plain');
-
-		if (hasTrackId) {
-			e.dataTransfer.dropEffect = 'move';
-			setDragOverTrackId(e.dataTransfer.getData('application/x-track-id'));
-
-			const target = e.currentTarget as HTMLElement;
-			const rect = target.getBoundingClientRect();
-			const midY = rect.top + rect.height / 2;
-			if (e.clientY < midY) {
-				setDragInsertIndex(index);
-			} else {
-				setDragInsertIndex(index + 1);
-			}
-		} else if (hasJson) {
+		if (hasJson) {
+			e.preventDefault();
 			e.dataTransfer.dropEffect = 'copy';
-			setDragInsertIndex(null);
 		}
 	};
 
-	const handleDragLeave = () => {
-		setDragOverTrackId(null);
-		setDragInsertIndex(null);
-	};
-
-	const handleDrop = async (e: React.DragEvent, dropIndex: number) => {
+	const handleExternalDrop = async (e: React.DragEvent): Promise<void> => {
 		e.preventDefault();
-		e.stopPropagation();
-
-		const draggedId = e.dataTransfer.getData('application/x-track-id');
-		if (draggedId) {
-			if (draggedId !== tracks[dropIndex]?.id) {
-				const newTrackIds = tracks.map(t => t.id).filter(id => id !== draggedId);
-				newTrackIds.splice(dropIndex, 0, draggedId);
-
-				reorderTracksOptimistic(newTrackIds);
-				await reorderPlaylistTracks(playlist!.id, newTrackIds);
-			}
-			setDraggedTrackId(null);
-			setDragOverTrackId(null);
-			setDragInsertIndex(null);
-			return;
-		}
-
 		const track = readTrackFromDrag(e);
 		if (track && playlist) {
 			try {
@@ -374,16 +459,6 @@ export function PlaylistPage() {
 				console.error('Failed to add external track:', err);
 			}
 		}
-
-		setDraggedTrackId(null);
-		setDragOverTrackId(null);
-		setDragInsertIndex(null);
-	};
-
-	const handleDragEnd = () => {
-		setDraggedTrackId(null);
-		setDragOverTrackId(null);
-		setDragInsertIndex(null);
 	};
 
 	const handleEditClick = () => {
@@ -399,7 +474,36 @@ export function PlaylistPage() {
 		await updatePlaylistMeta(playlist!.id, updates);
 		setPlaylist(prev => (prev ? { ...prev, ...updates } : null));
 		setShowEditModal(false);
+		window.dispatchEvent(new CustomEvent('unisono:library:mutated'));
 	};
+
+	const handleConfirmDeletePlaylist = async () => {
+		if (!playlist || deleting) return;
+		setDeleting(true);
+		try {
+			await deletePlaylist(playlist.id);
+			window.dispatchEvent(new CustomEvent('unisono:library:mutated'));
+			setShowDeleteModal(false);
+			navigate('/');
+		} catch (e) {
+			console.error('Failed to delete playlist:', e);
+		} finally {
+			setDeleting(false);
+		}
+	};
+
+	const autoCoverGrid = useMemo(() => {
+		const uniq: string[] = [];
+		const seen = new Set<string>();
+		for (const t of tracks) {
+			if (t.cover && !seen.has(t.cover)) {
+				seen.add(t.cover);
+				uniq.push(t.cover);
+				if (uniq.length >= 4) break;
+			}
+		}
+		return uniq;
+	}, [tracks]);
 
 	if (loading) {
 		return (
@@ -420,8 +524,13 @@ export function PlaylistPage() {
 	const isSystemPlaylist = playlist.id === 'favorites';
 
 	// Bug 1 Fix: Gradient cover with heart for system "Избранное" playlist, using theme colors
+
 	const coverElement = playlist.coverDataUrl ? (
-		<img src={playlist.coverDataUrl} alt="" className="w-24 h-24 rounded-lg object-cover" />
+		<img
+			src={playlist.coverDataUrl}
+			alt=""
+			className="w-24 h-24 rounded-lg object-cover shadow-lg border border-white/10"
+		/>
 	) : isSystemPlaylist ? (
 		<div
 			className="w-24 h-24 rounded-lg shadow-xl shadow-black/50 flex items-center justify-center"
@@ -432,6 +541,18 @@ export function PlaylistPage() {
 		>
 			<Heart size={36} className="text-white fill-white drop-shadow-md" />
 		</div>
+	) : autoCoverGrid.length >= 4 ? (
+		<div className="w-24 h-24 rounded-lg overflow-hidden grid grid-cols-2 grid-rows-2 shadow-lg border border-white/10">
+			{autoCoverGrid.map((src, idx) => (
+				<img key={idx} src={src} alt="" className="w-full h-full object-cover" draggable={false} />
+			))}
+		</div>
+	) : autoCoverGrid[0] ? (
+		<img
+			src={autoCoverGrid[0]}
+			alt=""
+			className="w-24 h-24 rounded-lg object-cover shadow-lg border border-white/10"
+		/>
 	) : (
 		<div className="w-24 h-24 rounded-lg bg-muted flex items-center justify-center border border-white/15">
 			<Music size={24} className="text-muted-foreground" />
@@ -439,13 +560,26 @@ export function PlaylistPage() {
 	);
 
 	const editButton = !isSystemPlaylist ? (
-		<button
-			onClick={handleEditClick}
-			className="p-2 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground ml-2"
-			aria-label="Edit playlist"
-		>
-			<Edit2 size={20} />
-		</button>
+		<div className="flex items-center gap-1 ml-2 shrink-0">
+			<button
+				type="button"
+				onClick={handleEditClick}
+				className="p-2 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+				aria-label="Редактировать плейлист"
+				title="Редактировать плейлист"
+			>
+				<Edit2 size={18} />
+			</button>
+			<button
+				type="button"
+				onClick={() => setShowDeleteModal(true)}
+				className="p-2 rounded-lg hover:bg-rose-500/15 transition-colors text-muted-foreground hover:text-rose-400"
+				aria-label="Удалить плейлист"
+				title="Удалить плейлист"
+			>
+				<Trash2 size={18} />
+			</button>
+		</div>
 	) : null;
 
 	const emptyState = (
@@ -469,10 +603,12 @@ export function PlaylistPage() {
 			<div className="p-4 border-b border-border flex items-center justify-between">
 				<div className="flex items-center gap-3">
 					<button
+						type="button"
 						onClick={handlePlayAll}
-						className="flex items-center gap-2 px-4 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
+						disabled={tracks.length === 0}
+						className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent/15 hover:bg-accent text-foreground hover:text-accent-foreground border border-accent/35 hover:border-accent shadow-sm hover:shadow-[0_0_20px_rgba(var(--accent),0.45)] active:scale-95 transition-all duration-150 text-sm font-semibold cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
 					>
-						<Play size={16} />
+						<Play size={15} className="fill-current" />
 						<span>Воспроизвести все</span>
 					</button>
 				</div>
@@ -481,30 +617,39 @@ export function PlaylistPage() {
 			<div className="divide-y divide-border">
 				{tracks.map((track, index) => {
 					const isPlaying = currentTrack?.id === track.id;
-					const isDragged = draggedTrackId === track.id;
-					const isDragOver = dragOverTrackId === track.id;
-					const showInsertBefore = dragInsertIndex === index;
-					const showInsertAfter = dragInsertIndex === index + 1;
+					const isDragged = pointerDrag?.trackId === track.id;
+					const showInsertBefore =
+						pointerDrag !== null &&
+						pointerDrag.insertIndex === index &&
+						pointerDrag.fromIndex !== index &&
+						pointerDrag.fromIndex !== index - 1;
+					const showInsertAfter =
+						pointerDrag !== null &&
+						index === tracks.length - 1 &&
+						pointerDrag.insertIndex === tracks.length &&
+						pointerDrag.fromIndex !== tracks.length - 1;
 
 					return (
 						<div
 							key={track.id}
-							draggable={!isSystemPlaylist}
-							onDragStart={e => handleDragStart(e, track.id)}
-							onDragOver={e => handleDragOver(e, index)}
-							onDragLeave={handleDragLeave}
-							onDrop={e => handleDrop(e, index)}
-							onDragEnd={handleDragEnd}
-							onClick={() => handleTrackPlay(track, index)}
+							ref={el => {
+								rowRefs.current[index] = el;
+							}}
+							onPointerDown={e => handleTrackPointerDown(e, track, index)}
+							onClick={() => {
+								if (justDraggedRef.current) return;
+								void handleTrackPlay(track, index);
+							}}
 							className={cn(
-								'flex items-center gap-3 p-3 hover:bg-muted/30 cursor-pointer transition-colors group',
+								'relative flex items-center gap-3 p-3 hover:bg-muted/30 cursor-pointer transition-colors group select-none',
 								isPlaying && 'bg-accent/10',
-								isDragged && 'opacity-50',
-								isDragOver && 'bg-accent/10'
+								isDragged && 'opacity-35 bg-accent/5'
 							)}
 						>
 							{!isSystemPlaylist && (
 								<button
+									type="button"
+									data-drag-handle="true"
 									draggable={false}
 									className="p-1 text-muted-foreground hover:text-foreground cursor-grab active:grabbing opacity-0 group-hover:opacity-60 hover:text-foreground"
 									aria-label="Drag to reorder"
@@ -515,13 +660,13 @@ export function PlaylistPage() {
 
 							{showInsertBefore && (
 								<div
-									className="absolute left-0 right-0 top-0 h-0.5 bg-accent"
+									className="pointer-events-none absolute left-2 right-2 top-0 h-0.5 rounded-full bg-accent shadow-[0_0_10px_rgba(var(--accent),0.9)] z-20"
 									style={{ transform: 'translateY(-50%)' }}
 								/>
 							)}
 							{showInsertAfter && (
 								<div
-									className="absolute left-0 right-0 bottom-0 h-0.5 bg-accent"
+									className="pointer-events-none absolute left-2 right-2 bottom-0 h-0.5 rounded-full bg-accent shadow-[0_0_10px_rgba(var(--accent),0.9)] z-20"
 									style={{ transform: 'translateY(50%)' }}
 								/>
 							)}
@@ -575,7 +720,12 @@ export function PlaylistPage() {
 
 	return (
 		<>
-			<div className="flex-1 overflow-y-auto p-6">
+			<div
+				ref={scrollContainerRef}
+				onDragOver={handleExternalDragOver}
+				onDrop={e => void handleExternalDrop(e)}
+				className="flex-1 overflow-y-auto p-6"
+			>
 				<div className="max-w-4xl mx-auto">
 					<div className="flex items-center gap-4 mb-6">
 						<button
@@ -609,6 +759,77 @@ export function PlaylistPage() {
 					onSave={handleSaveEdit}
 				/>
 			)}
+
+			{showDeleteModal && playlist && (
+				<div
+					className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
+					onClick={() => !deleting && setShowDeleteModal(false)}
+				>
+					<div
+						className="bg-card border border-border rounded-2xl p-5 w-full max-w-sm shadow-2xl space-y-4"
+						onClick={e => e.stopPropagation()}
+					>
+						<div>
+							<h3 className="text-base font-semibold text-foreground">Удалить плейлист?</h3>
+							<p className="text-xs text-muted-foreground mt-1">
+								Плейлист «{playlist.name}» будет удалён без возможности восстановления.
+							</p>
+						</div>
+						<div className="flex justify-end gap-2">
+							<button
+								type="button"
+								disabled={deleting}
+								onClick={() => setShowDeleteModal(false)}
+								className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-muted border border-border text-foreground hover:bg-muted/70 transition-colors"
+							>
+								Отмена
+							</button>
+							<button
+								type="button"
+								disabled={deleting}
+								onClick={() => void handleConfirmDeletePlaylist()}
+								className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-rose-500 text-white hover:bg-rose-600 transition-colors disabled:opacity-50"
+							>
+								{deleting ? 'Удаляем...' : 'Удалить'}
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{pointerDrag &&
+				createPortal(
+					<div
+						className="fixed top-0 left-0 z-[9999] pointer-events-none flex items-center gap-2.5 px-3 py-2 rounded-xl bg-card/95 border border-accent/70 shadow-[0_14px_36px_rgba(0,0,0,0.55)] backdrop-blur-xl max-w-[300px]"
+						style={{
+							transform: `translate3d(${Math.min(
+								pointerDrag.clientX + 14,
+								Math.max(8, window.innerWidth - 316)
+							)}px, ${Math.max(
+								8,
+								Math.min(pointerDrag.clientY - 22, window.innerHeight - 64)
+							)}px, 0)`,
+						}}
+					>
+						{pointerDrag.cover ? (
+							<img
+								src={pointerDrag.cover}
+								alt=""
+								className="w-8 h-8 rounded-md object-cover shrink-0"
+								draggable={false}
+							/>
+						) : (
+							<div className="w-8 h-8 rounded-md bg-muted flex items-center justify-center shrink-0">
+								<Music size={14} className="text-muted-foreground" />
+							</div>
+						)}
+						<div className="min-w-0">
+							<p className="text-xs font-semibold text-foreground truncate">{pointerDrag.title}</p>
+							<p className="text-[10px] text-muted-foreground truncate">{pointerDrag.artist}</p>
+						</div>
+					</div>,
+					document.body
+				)}
 		</>
 	);
 }

@@ -476,7 +476,16 @@ export function AlbumPage(): React.ReactElement {
 												{track.title}
 											</p>
 											<div className="text-xs text-muted-foreground truncate">
-												<ArtistLinks artists={track.artists} />
+												<ArtistLinks
+													artists={track.artists}
+													trackTitle={track?.title}
+													source={track?.sources?.[0]?.providerId}
+													sourceTrackId={
+														track?.sources?.[0]?.trackId ||
+														track?.sources?.[0]?.providerTrackId ||
+														track?.id
+													}
+												/>
 											</div>
 										</div>
 

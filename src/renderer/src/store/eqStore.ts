@@ -1,4 +1,4 @@
-﻿import { create } from 'zustand';
+import { create } from 'zustand';
 import { playerEngine, EQ_FREQUENCIES } from '../audio/PlayerEngine';
 import { getAutoEqPresetById } from '../audio/autoEqPresets';
 
@@ -136,6 +136,14 @@ interface EqStoreState extends PersistedEq {
 	applyPreset: (presetId: string) => void;
 	applyAutoEq: (autoEqId: string) => void;
 	clearAutoEq: () => void;
+	applySnapshot: (snapshot: {
+		enabled: boolean;
+		presetId: string;
+		autoEqId: string | null;
+		gains: number[];
+		preamp: number;
+		limiterEnabled: boolean;
+	}) => void;
 	reset: () => void;
 }
 
@@ -244,6 +252,27 @@ export const useEqStore = create<EqStoreState>((set, get) => ({
 			gains: new Array(EQ_FREQUENCIES.length).fill(0),
 			preamp: 0,
 			limiterEnabled: get().limiterEnabled,
+		};
+		set(next);
+		saveAndApply(next);
+	},
+
+	applySnapshot: snapshot => {
+		const gains =
+			Array.isArray(snapshot.gains) && snapshot.gains.length === EQ_FREQUENCIES.length
+				? snapshot.gains.map(v => clampDb(Number(v) || 0))
+				: new Array(EQ_FREQUENCIES.length).fill(0);
+		const validAutoEqId =
+			typeof snapshot.autoEqId === 'string' && getAutoEqPresetById(snapshot.autoEqId)
+				? snapshot.autoEqId
+				: null;
+		const next: PersistedEq = {
+			enabled: Boolean(snapshot.enabled),
+			presetId: typeof snapshot.presetId === 'string' ? snapshot.presetId : 'custom',
+			autoEqId: validAutoEqId,
+			gains,
+			preamp: clampDb(Number(snapshot.preamp) || 0),
+			limiterEnabled: snapshot.limiterEnabled !== false,
 		};
 		set(next);
 		saveAndApply(next);

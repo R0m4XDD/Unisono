@@ -282,6 +282,15 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 				let lastStatsTime = 0;
 				let recoveryTrackId: string | null = null;
 				let recoveryAttempts = 0;
+				let recoveryFailedProviders = new Set<string>();
+
+				const inferProviderFromUrl = (url: string, track: Track): string | null => {
+					const lower = (url || '').toLowerCase();
+					if (lower.includes('googlevideo.com') || lower.includes('youtube.com')) return 'ytmusic';
+					if (lower.includes('sndcdn.com') || lower.includes('soundcloud')) return 'soundcloud';
+					if (lower.includes('dzcdn.net') || lower.includes('deezer')) return 'deezer';
+					return pickPlayableSource(track.sources)?.providerId ?? null;
+				};
 
 				engine.on('play', () => {
 					const activeId = get().currentTrack?.id ?? null;
@@ -328,10 +337,11 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 					if (recoveryTrackId !== failedTrack.id) {
 						recoveryTrackId = failedTrack.id;
 						recoveryAttempts = 0;
+						recoveryFailedProviders = new Set<string>();
 					}
-					if (recoveryAttempts >= 2) {
+					if (recoveryAttempts >= 3) {
 						console.warn(
-							'[playerStore] Stream recovery exhausted (2 attempts) for',
+							'[playerStore] Stream recovery exhausted (3 attempts) for',
 							failedTrack.title
 						);
 						set({ isPlaying: false });
@@ -340,17 +350,29 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 					recoveryAttempts += 1;
 					const attemptNum = recoveryAttempts;
 					const failedUrl = failedTrack.url || '';
+					const failedProv = inferProviderFromUrl(failedUrl, failedTrack);
 					const reqId = ++playRequestId;
+
+					// Attempt 1: force-refresh primary source (alt YouTube format / IOS fallback)
+					// Attempt 2: exclude failing provider and switch to next listed source (e.g. SoundCloud)
+					// Attempt 3: cross-provider search fallback excluding failed providers
+					if (attemptNum >= 2 && failedProv) {
+						recoveryFailedProviders.add(failedProv);
+					}
+					const excludeProviders =
+						attemptNum >= 2 && recoveryFailedProviders.size > 0
+							? new Set(recoveryFailedProviders)
+							: undefined;
+
 					console.warn(
-						`[playerStore] Audio playback error for "${failedTrack.title}" (attempt ${attemptNum}/2), refreshing stream...`
+						`[playerStore] Audio playback error for "${failedTrack.title}" (attempt ${attemptNum}/3${excludeProviders ? `, skip=${[...excludeProviders].join(',')}` : ''}), refreshing stream...`
 					);
-					// Attempt 1: force-refresh primary/listed sources (purges bad offline cache + alt YouTube format)
-					// Attempt 2: skip failing direct sources and force cross-provider search fallback
+
 					const trackForRecovery: Track =
-						attemptNum >= 2
+						attemptNum >= 3
 							? { ...failedTrack, url: '', sources: [] }
 							: { ...failedTrack, url: '' };
-					void buildTrackWithUrl(trackForRecovery, failedUrl, true)
+					void buildTrackWithUrl(trackForRecovery, failedUrl, true, excludeProviders)
 						.then(recovered => {
 							if (!engine || reqId !== playRequestId) return;
 							const mergedRecovered: Track = {
@@ -507,7 +529,8 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 	const buildTrackWithUrl = async (
 		track: Track,
 		excludeUrl?: string,
-		forceRefresh = false
+		forceRefresh = false,
+		excludeProviders?: Set<string>
 	): Promise<Track> => {
 		if (
 			!forceRefresh &&
@@ -534,7 +557,7 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 			const sid = src.trackId || src.providerTrackId;
 			if (!src.providerId || !sid) continue;
 			// Local files from another PC (e.g. via Jam/Connect) have empty url and cannot be played directly
-			if (src.providerId === 'local') continue;
+			if (src.providerId === 'local' || excludeProviders?.has(src.providerId)) continue;
 			try {
 				const streamUrl = await loadStreamUrl(src.providerId, sid, forceRefresh);
 				if (excludeUrl && streamUrl === excludeUrl) continue;
@@ -564,7 +587,13 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 				for (const hit of hits.slice(0, 6)) {
 					for (const hitSrc of hit.sources ?? []) {
 						const hitSid = hitSrc?.trackId || hitSrc?.providerTrackId;
-						if (!hitSrc?.providerId || !hitSid || hitSrc.providerId === 'local') continue;
+						if (
+							!hitSrc?.providerId ||
+							!hitSid ||
+							hitSrc.providerId === 'local' ||
+							excludeProviders?.has(hitSrc.providerId)
+						)
+							continue;
 						try {
 							const streamUrl = await loadStreamUrl(hitSrc.providerId, hitSid, forceRefresh);
 							if (excludeUrl && streamUrl === excludeUrl) continue;

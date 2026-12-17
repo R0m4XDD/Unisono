@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Music, RotateCcw, Languages, MicOff, Loader2, Edit3, Check } from 'lucide-react';
+import { Music, RotateCcw, Languages, MicOff, Loader2, Edit3, Check, Search } from 'lucide-react';
+import { ManualLyricsSearchModal } from './ManualLyricsSearchModal';
 import { cn } from '@renderer/lib/utils';
 import usePlayerStore from '@renderer/store/playerStore';
 import { useAudioStudioStore } from '@renderer/store/audioStudioStore';
@@ -185,6 +186,7 @@ export function KaraokeDisplay({
 	const [editingLyrics, setEditingLyrics] = useState(false);
 	const [draftLyrics, setDraftLyrics] = useState('');
 	const [hasCustomOverride, setHasCustomOverride] = useState(false);
+	const [searchingLyrics, setSearchingLyrics] = useState(false);
 
 	const karaokeMode = useAudioStudioStore(s => s.karaokeMode);
 	const setKaraokeMode = useAudioStudioStore(s => s.setKaraokeMode);
@@ -199,6 +201,9 @@ export function KaraokeDisplay({
 	const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
 	const onStatusChangeRef = useRef(onStatusChange);
 	onStatusChangeRef.current = onStatusChange;
+	const fetchGenRef = useRef(0);
+	const openLyricsEditorRef = useRef<() => void>(() => undefined);
+	const [reloadNonce, setReloadNonce] = useState(0);
 
 	const currentMode: LyricsMode = externalMode ?? storeLyricsMode;
 	const activeOffsetMs = externalOffsetMs !== undefined ? externalOffsetMs : offsetMs;
@@ -215,6 +220,7 @@ export function KaraokeDisplay({
 			return;
 		}
 
+		const myGen = ++fetchGenRef.current;
 		const fetchLyrics = async (): Promise<void> => {
 			setLoading(true);
 			setLyrics(null);
@@ -227,7 +233,7 @@ export function KaraokeDisplay({
 					.catch(() => 0);
 
 				if (customSaved) {
-					if (cancelled) return;
+					if (cancelled || fetchGenRef.current !== myGen) return;
 					setHasCustomOverride(true);
 					setOffsetMs(savedOffset || 0);
 					const parsed = parseLRC(customSaved);
@@ -242,7 +248,7 @@ export function KaraokeDisplay({
 
 				const result = await unisono.lyrics.get(currentTrack.artist, currentTrack.title);
 
-				if (cancelled) return;
+				if (cancelled || fetchGenRef.current !== myGen) return;
 
 				const resolvedOffset =
 					typeof result.offsetMs === 'number' ? result.offsetMs : savedOffset || 0;
@@ -265,7 +271,7 @@ export function KaraokeDisplay({
 					setPlainLyrics(null);
 				}
 			} finally {
-				if (!cancelled) {
+				if (!cancelled && fetchGenRef.current === myGen) {
 					setLoading(false);
 				}
 			}
@@ -276,7 +282,40 @@ export function KaraokeDisplay({
 		return () => {
 			cancelled = true;
 		};
-	}, [currentTrack]);
+	}, [currentTrack, reloadNonce]);
+
+	useEffect(() => {
+		const onOpenSearch = (e: Event): void => {
+			const target = (e as CustomEvent<{ variant?: 'panel' | 'focus' }>).detail?.variant;
+			if (target && target !== variant) return;
+			setSearchingLyrics(true);
+		};
+		const onOpenEditor = (e: Event): void => {
+			const target = (e as CustomEvent<{ variant?: 'panel' | 'focus' }>).detail?.variant;
+			if (target && target !== variant) return;
+			openLyricsEditorRef.current();
+		};
+		const onLyricsUpdated = (e: Event): void => {
+			const detail = (e as CustomEvent<{ artist?: string; title?: string; sourceVariant?: string }>)
+				.detail;
+			if (detail?.sourceVariant === variant) return;
+			if (
+				currentTrack &&
+				detail?.artist === currentTrack.artist &&
+				detail?.title === currentTrack.title
+			) {
+				setReloadNonce(n => n + 1);
+			}
+		};
+		window.addEventListener('unisono:lyrics:openSearch', onOpenSearch);
+		window.addEventListener('unisono:lyrics:openEditor', onOpenEditor);
+		window.addEventListener('unisono:lyrics:updated', onLyricsUpdated);
+		return () => {
+			window.removeEventListener('unisono:lyrics:openSearch', onOpenSearch);
+			window.removeEventListener('unisono:lyrics:openEditor', onOpenEditor);
+			window.removeEventListener('unisono:lyrics:updated', onLyricsUpdated);
+		};
+	}, [variant, currentTrack]);
 
 	useEffect(() => {
 		onStatusChangeRef.current?.({
@@ -431,33 +470,6 @@ export function KaraokeDisplay({
 		}
 	};
 
-	if (loading) {
-		return (
-			<div className={cn('flex h-full w-full items-center justify-center', className)}>
-				<div className={cn('text-center', isFocus ? 'text-white/70' : 'text-muted-foreground')}>
-					<div
-						className={cn(
-							'animate-spin rounded-full h-8 w-8 border-2 border-t-transparent mx-auto mb-3',
-							isFocus ? 'border-white/70' : 'border-accent'
-						)}
-					/>
-					<p className="text-sm">Загрузка текста...</p>
-				</div>
-			</div>
-		);
-	}
-
-	if (!currentTrack) {
-		return (
-			<div className={cn('flex h-full w-full items-center justify-center', className)}>
-				<div className={cn('text-center', isFocus ? 'text-white/60' : 'text-muted-foreground')}>
-					<Music size={32} className="mx-auto mb-2 opacity-50" />
-					<p className="text-sm">Нет активного трека</p>
-				</div>
-			</div>
-		);
-	}
-
 	const openLyricsEditor = (): void => {
 		if (!currentTrack) return;
 		const existing =
@@ -474,6 +486,7 @@ export function KaraokeDisplay({
 		setDraftLyrics(existing);
 		setEditingLyrics(true);
 	};
+	openLyricsEditorRef.current = openLyricsEditor;
 
 	const saveEditedLyrics = (): void => {
 		if (!currentTrack) return;
@@ -490,8 +503,62 @@ export function KaraokeDisplay({
 				setPlainLyrics(clean);
 			}
 		}
+		fetchGenRef.current += 1;
+		setLoading(false);
 		setEditingLyrics(false);
+		window.dispatchEvent(
+			new CustomEvent('unisono:lyrics:updated', {
+				detail: { artist: currentTrack.artist, title: currentTrack.title, sourceVariant: variant },
+			})
+		);
 	};
+
+	const handleCandidateSelected = (res: {
+		syncedLyrics?: string;
+		plainLyrics?: string;
+		source?: string;
+		offsetMs?: number;
+	}): void => {
+		if (!currentTrack) return;
+		saveCustomLyrics(currentTrack.artist, currentTrack.title, null);
+		setHasCustomOverride(false);
+		if (typeof res.offsetMs === 'number') setOffsetMs(res.offsetMs);
+		if (res.syncedLyrics) {
+			const parsed = parseLRC(res.syncedLyrics);
+			if (parsed.length > 0) {
+				setLyrics(parsed);
+				setPlainLyrics(null);
+			} else {
+				setLyrics(null);
+				setPlainLyrics(res.plainLyrics || res.syncedLyrics);
+			}
+		} else {
+			setLyrics(null);
+			setPlainLyrics(res.plainLyrics || null);
+		}
+		fetchGenRef.current += 1;
+		setLoading(false);
+		setSearchingLyrics(false);
+		window.dispatchEvent(
+			new CustomEvent('unisono:lyrics:updated', {
+				detail: { artist: currentTrack.artist, title: currentTrack.title, sourceVariant: variant },
+			})
+		);
+	};
+
+	const searchModalEl =
+		searchingLyrics && currentTrack ? (
+			<ManualLyricsSearchModal
+				trackArtist={currentTrack.artist}
+				trackTitle={currentTrack.title}
+				onClose={() => setSearchingLyrics(false)}
+				onSelect={handleCandidateSelected}
+				onSwitchToManualEdit={() => {
+					setSearchingLyrics(false);
+					openLyricsEditor();
+				}}
+			/>
+		) : null;
 
 	const resetEditedLyrics = (): void => {
 		if (!currentTrack) return;
@@ -516,71 +583,166 @@ export function KaraokeDisplay({
 
 	if (editingLyrics && currentTrack) {
 		return (
-			<div className={cn('flex flex-col h-full w-full p-3 gap-2.5', className)}>
-				<div className="flex items-center justify-between gap-2">
-					<span className="text-xs font-semibold text-foreground">
-						Ручная правка текста (поддерживается LRC [mm:ss.xx])
-					</span>
-					<div className="flex items-center gap-1.5">
-						{hasCustomOverride && (
+			<>
+				<div
+					className={cn(
+						'flex flex-col h-full w-full p-3.5 gap-2.5',
+						isFocus && 'rounded-2xl bg-black/55 backdrop-blur-2xl border border-white/15',
+						className
+					)}
+				>
+					<div className="flex items-center justify-between gap-2">
+						<span className="text-xs font-semibold text-foreground">
+							Ручная правка текста (поддерживается LRC [mm:ss.xx])
+						</span>
+						<div className="flex items-center gap-1.5">
+							{hasCustomOverride && (
+								<button
+									type="button"
+									onClick={resetEditedLyrics}
+									className="px-2 py-1 rounded-lg bg-muted/70 text-[11px] text-muted-foreground hover:text-foreground"
+								>
+									Сбросить
+								</button>
+							)}
 							<button
 								type="button"
-								onClick={resetEditedLyrics}
+								onClick={() => setEditingLyrics(false)}
 								className="px-2 py-1 rounded-lg bg-muted/70 text-[11px] text-muted-foreground hover:text-foreground"
 							>
-								Сбросить
+								Отмена
 							</button>
+							<button
+								type="button"
+								onClick={saveEditedLyrics}
+								className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-accent-foreground text-[11px] font-medium"
+							>
+								<Check size={12} />
+								<span>Сохранить</span>
+							</button>
+						</div>
+					</div>
+					<textarea
+						value={draftLyrics}
+						onChange={e => setDraftLyrics(e.target.value)}
+						placeholder="Вставь текст песни или LRC с таймкодами [00:12.50] Строка..."
+						className="flex-1 w-full rounded-xl bg-background/85 border border-border/80 p-3 text-xs font-mono text-foreground focus:outline-none focus:border-accent resize-none"
+					/>
+				</div>
+				{searchModalEl}
+			</>
+		);
+	}
+
+	if (loading) {
+		return (
+			<>
+				<div className={cn('flex h-full w-full items-center justify-center px-3', className)}>
+					<div
+						className={cn(
+							'text-center space-y-3 max-w-[260px]',
+							isFocus ? 'text-white/75' : 'text-muted-foreground'
 						)}
-						<button
-							type="button"
-							onClick={() => setEditingLyrics(false)}
-							className="px-2 py-1 rounded-lg bg-muted/70 text-[11px] text-muted-foreground hover:text-foreground"
-						>
-							Отмена
-						</button>
-						<button
-							type="button"
-							onClick={saveEditedLyrics}
-							className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-accent-foreground text-[11px] font-medium"
-						>
-							<Check size={12} />
-							<span>Сохранить</span>
-						</button>
+					>
+						<div
+							className={cn(
+								'animate-spin rounded-full h-7 w-7 border-2 border-t-transparent mx-auto',
+								isFocus ? 'border-white/75' : 'border-accent'
+							)}
+						/>
+						<p className="text-sm font-medium">Загрузка текста...</p>
+						{currentTrack && (
+							<div className="flex flex-col gap-1.5 pt-1">
+								<button
+									type="button"
+									onClick={() => setSearchingLyrics(true)}
+									className={cn(
+										'inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer',
+										isFocus
+											? 'bg-white/10 hover:bg-white/20 border-white/20 text-white/90 backdrop-blur-md'
+											: 'bg-accent/15 hover:bg-accent/25 border-accent/35 text-accent'
+									)}
+								>
+									<Search size={12} />
+									<span>Найти текст вручную</span>
+								</button>
+								<button
+									type="button"
+									onClick={openLyricsEditor}
+									className={cn(
+										'inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-medium border transition-colors cursor-pointer',
+										isFocus
+											? 'bg-black/30 hover:bg-white/15 border-white/15 text-white/75'
+											: 'bg-muted/60 hover:bg-muted border-border/70 text-muted-foreground hover:text-foreground'
+									)}
+								>
+									<Edit3 size={11} />
+									<span>Вставить вручную</span>
+								</button>
+							</div>
+						)}
 					</div>
 				</div>
-				<textarea
-					value={draftLyrics}
-					onChange={e => setDraftLyrics(e.target.value)}
-					placeholder="Вставь текст песни или LRC с таймкодами [00:12.50] Строка..."
-					className="flex-1 w-full rounded-xl bg-background/85 border border-border/80 p-3 text-xs font-mono text-foreground focus:outline-none focus:border-accent resize-none"
-				/>
+				{searchModalEl}
+			</>
+		);
+	}
+
+	if (!currentTrack) {
+		return (
+			<div className={cn('flex h-full w-full items-center justify-center', className)}>
+				<div className={cn('text-center', isFocus ? 'text-white/60' : 'text-muted-foreground')}>
+					<Music size={32} className="mx-auto mb-2 opacity-50" />
+					<p className="text-sm">Нет активного трека</p>
+				</div>
 			</div>
 		);
 	}
 
 	if ((!lyrics || lyrics.length === 0) && !plainLyrics) {
 		return (
-			<div className={cn('flex h-full w-full items-center justify-center', className)}>
-				<div
-					className={cn(
-						'text-center space-y-2.5',
-						isFocus ? 'text-white/60' : 'text-muted-foreground'
-					)}
-				>
-					<Music size={32} className="mx-auto opacity-50" />
-					<p className="text-sm">Текст не найден</p>
-					{showControls && (
-						<button
-							type="button"
-							onClick={openLyricsEditor}
-							className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent/15 border border-accent/35 text-accent text-xs font-medium hover:bg-accent/25 transition-colors"
-						>
-							<Edit3 size={12} />
-							<span>Добавить текст вручную</span>
-						</button>
-					)}
+			<>
+				<div className={cn('flex h-full w-full items-center justify-center px-3', className)}>
+					<div
+						className={cn(
+							'text-center space-y-3 max-w-[260px]',
+							isFocus ? 'text-white/75' : 'text-muted-foreground'
+						)}
+					>
+						<Music size={32} className="mx-auto opacity-50" />
+						<p className="text-sm font-medium">Текст не найден</p>
+						<div className="flex flex-col gap-2">
+							<button
+								type="button"
+								onClick={() => setSearchingLyrics(true)}
+								className={cn(
+									'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
+									isFocus
+										? 'bg-white/15 hover:bg-white/25 border border-white/25 text-white backdrop-blur-md'
+										: 'bg-accent text-accent-foreground hover:opacity-90 shadow-sm'
+								)}
+							>
+								<Search size={13} />
+								<span>Попробовать найти текст вручную</span>
+							</button>
+							<button
+								type="button"
+								onClick={openLyricsEditor}
+								className={cn(
+									'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer',
+									isFocus
+										? 'bg-black/30 hover:bg-white/15 border-white/15 text-white/85'
+										: 'bg-accent/15 border-accent/35 text-accent hover:bg-accent/25'
+								)}
+							>
+								<Edit3 size={12} />
+								<span>Добавить текст вручную</span>
+							</button>
+						</div>
+					</div>
 				</div>
-			</div>
+				{searchModalEl}
+			</>
 		);
 	}
 
@@ -665,6 +827,15 @@ export function KaraokeDisplay({
 					>
 						<MicOff size={11} />
 						<span>Караоке</span>
+					</button>
+					<button
+						type="button"
+						onClick={() => setSearchingLyrics(true)}
+						className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-lg bg-muted/70 text-muted-foreground hover:text-foreground transition-colors"
+						title="Найти другой текст вручную"
+						aria-label="Найти другой текст вручную"
+					>
+						<Search size={12} />
 					</button>
 					<button
 						type="button"
@@ -780,13 +951,91 @@ export function KaraokeDisplay({
 				: [];
 
 		return (
+			<>
+				<div
+					className={cn(
+						'flex flex-col h-full w-full overflow-hidden',
+						!isFocus && 'p-3',
+						className
+					)}
+				>
+					{renderControlsBar()}
+					<div
+						ref={scrollContainerRef}
+						className={cn(
+							'flex-1 overflow-y-auto pr-2',
+							isFocus ? 'py-16 space-y-3' : 'space-y-1.5'
+						)}
+						style={{ scrollbarWidth: 'none' }}
+					>
+						{!isFocus && (
+							<div className="text-center mb-4">
+								<p className="text-sm font-medium text-foreground truncate">{currentTrack.title}</p>
+								<p className="text-xs text-muted-foreground truncate">{currentTrack.artist}</p>
+							</div>
+						)}
+						{textLines.map((line, idx) => {
+							const rom = showRomaji ? romanizations[idx] : '';
+							const tr = showTranslation ? translations[idx] : '';
+							return (
+								<div key={idx} className={cn(!line.trim() && 'h-3')}>
+									<p
+										className={cn(
+											'select-text',
+											isFocus
+												? 'text-xl xl:text-2xl font-medium leading-relaxed text-white/85'
+												: 'text-sm leading-relaxed text-foreground/85'
+										)}
+									>
+										{line}
+									</p>
+									{rom && (
+										<p
+											className={cn(
+												'font-mono tracking-wide',
+												isFocus
+													? 'text-sm text-accent/90 mt-0.5'
+													: 'text-[11px] text-accent/85 mt-0.5'
+											)}
+										>
+											{rom}
+										</p>
+									)}
+									{tr && (
+										<p
+											className={cn(
+												isFocus
+													? 'text-sm text-white/60 mt-0.5'
+													: 'text-xs text-muted-foreground mt-0.5'
+											)}
+										>
+											{tr}
+										</p>
+									)}
+								</div>
+							);
+						})}
+					</div>
+				</div>
+				{searchModalEl}
+			</>
+		);
+	}
+
+	// Синхронизированные режимы: word / line (фиксированный font-size и font-weight — ноль дёрганья)
+	return (
+		<>
 			<div
 				className={cn('flex flex-col h-full w-full overflow-hidden', !isFocus && 'p-3', className)}
 			>
 				{renderControlsBar()}
+
 				<div
 					ref={scrollContainerRef}
-					className={cn('flex-1 overflow-y-auto pr-2', isFocus ? 'py-16 space-y-3' : 'space-y-1.5')}
+					className={cn(
+						'flex-1 overflow-y-auto overflow-x-hidden pr-2',
+						isFocus ? 'py-[26vh] space-y-5' : 'py-10 space-y-2'
+					)}
 					style={{ scrollbarWidth: 'none' }}
 				>
 					{!isFocus && (
@@ -795,136 +1044,71 @@ export function KaraokeDisplay({
 							<p className="text-xs text-muted-foreground truncate">{currentTrack.artist}</p>
 						</div>
 					)}
-					{textLines.map((line, idx) => {
-						const rom = showRomaji ? romanizations[idx] : '';
-						const tr = showTranslation ? translations[idx] : '';
+
+					{lyrics.map((line, index) => {
+						const isActive = index === activeLineIndex;
+						const distance = activeLineIndex >= 0 ? Math.abs(index - activeLineIndex) : 0;
+						const isFar = activeLineIndex >= 0 && distance > 1;
+
 						return (
-							<div key={idx} className={cn(!line.trim() && 'h-3')}>
-								<p
-									className={cn(
-										'select-text',
-										isFocus
-											? 'text-xl xl:text-2xl font-medium leading-relaxed text-white/85'
-											: 'text-sm leading-relaxed text-foreground/85'
-									)}
-								>
-									{line}
-								</p>
-								{rom && (
-									<p
+							<div
+								key={`${line.time}-${index}`}
+								ref={el => {
+									lineRefs.current[index] = el;
+								}}
+								onClick={() => handleSeekLine(line.time)}
+								title="Перейти к этой строке"
+								className={cn(
+									'cursor-pointer select-none origin-left transition-[transform,opacity,color,filter] duration-300 ease-out will-change-transform',
+									isFocus
+										? 'text-2xl xl:text-[28px] font-semibold leading-snug py-0.5'
+										: 'text-sm font-medium leading-relaxed px-2.5 py-1.5 rounded-lg',
+									isActive
+										? isFocus
+											? 'text-white opacity-100 scale-[1.03]'
+											: 'text-accent bg-accent/10 opacity-100 scale-[1.01]'
+										: isFocus
+											? cn(
+													'text-white/45 hover:text-white/85 hover:opacity-100 hover:blur-0',
+													currentMode === 'line' && isFar ? 'opacity-40 blur-[0.8px]' : 'opacity-55'
+												)
+											: cn(
+													'text-foreground/55 hover:text-foreground hover:bg-muted/40 hover:blur-0',
+													currentMode === 'line' && isFar && 'blur-[0.5px]'
+												)
+								)}
+							>
+								<div>{currentMode === 'word' ? renderWordLine(line, index) : line.text || '♪'}</div>
+								{showRomaji && romanizations[index] && (
+									<div
 										className={cn(
-											'font-mono tracking-wide',
+											'font-mono tracking-wide font-normal',
 											isFocus
-												? 'text-sm text-accent/90 mt-0.5'
+												? 'text-sm xl:text-base text-accent/95 mt-1'
 												: 'text-[11px] text-accent/85 mt-0.5'
 										)}
 									>
-										{rom}
-									</p>
+										{romanizations[index]}
+									</div>
 								)}
-								{tr && (
-									<p
+								{showTranslation && translations[index] && (
+									<div
 										className={cn(
+											'font-normal',
 											isFocus
-												? 'text-sm text-white/60 mt-0.5'
-												: 'text-xs text-muted-foreground mt-0.5'
+												? 'text-sm xl:text-base text-white/65 mt-0.5'
+												: 'text-[11px] text-muted-foreground mt-0.5'
 										)}
 									>
-										{tr}
-									</p>
+										{translations[index]}
+									</div>
 								)}
 							</div>
 						);
 					})}
 				</div>
 			</div>
-		);
-	}
-
-	// Синхронизированные режимы: word / line (фиксированный font-size и font-weight — ноль дёрганья)
-	return (
-		<div
-			className={cn('flex flex-col h-full w-full overflow-hidden', !isFocus && 'p-3', className)}
-		>
-			{renderControlsBar()}
-
-			<div
-				ref={scrollContainerRef}
-				className={cn(
-					'flex-1 overflow-y-auto overflow-x-hidden pr-2',
-					isFocus ? 'py-[26vh] space-y-5' : 'py-10 space-y-2'
-				)}
-				style={{ scrollbarWidth: 'none' }}
-			>
-				{!isFocus && (
-					<div className="text-center mb-4">
-						<p className="text-sm font-medium text-foreground truncate">{currentTrack.title}</p>
-						<p className="text-xs text-muted-foreground truncate">{currentTrack.artist}</p>
-					</div>
-				)}
-
-				{lyrics.map((line, index) => {
-					const isActive = index === activeLineIndex;
-					const distance = activeLineIndex >= 0 ? Math.abs(index - activeLineIndex) : 0;
-					const isFar = activeLineIndex >= 0 && distance > 1;
-
-					return (
-						<div
-							key={`${line.time}-${index}`}
-							ref={el => {
-								lineRefs.current[index] = el;
-							}}
-							onClick={() => handleSeekLine(line.time)}
-							title="Перейти к этой строке"
-							className={cn(
-								'cursor-pointer select-none origin-left transition-[transform,opacity,color,filter] duration-300 ease-out will-change-transform',
-								isFocus
-									? 'text-2xl xl:text-[28px] font-semibold leading-snug py-0.5'
-									: 'text-sm font-medium leading-relaxed px-2.5 py-1.5 rounded-lg',
-								isActive
-									? isFocus
-										? 'text-white opacity-100 scale-[1.03]'
-										: 'text-accent bg-accent/10 opacity-100 scale-[1.01]'
-									: isFocus
-										? cn(
-												'text-white/45 hover:text-white/85 hover:opacity-100 hover:blur-0',
-												currentMode === 'line' && isFar ? 'opacity-40 blur-[0.8px]' : 'opacity-55'
-											)
-										: cn(
-												'text-foreground/55 hover:text-foreground hover:bg-muted/40 hover:blur-0',
-												currentMode === 'line' && isFar && 'blur-[0.5px]'
-											)
-							)}
-						>
-							<div>{currentMode === 'word' ? renderWordLine(line, index) : line.text || '♪'}</div>
-							{showRomaji && romanizations[index] && (
-								<div
-									className={cn(
-										'font-mono tracking-wide font-normal',
-										isFocus
-											? 'text-sm xl:text-base text-accent/95 mt-1'
-											: 'text-[11px] text-accent/85 mt-0.5'
-									)}
-								>
-									{romanizations[index]}
-								</div>
-							)}
-							{showTranslation && translations[index] && (
-								<div
-									className={cn(
-										'font-normal',
-										isFocus
-											? 'text-sm xl:text-base text-white/65 mt-0.5'
-											: 'text-[11px] text-muted-foreground mt-0.5'
-									)}
-								>
-									{translations[index]}
-								</div>
-							)}
-						</div>
-					);
-				})}
-			</div>
-		</div>
+			{searchModalEl}
+		</>
 	);
 }

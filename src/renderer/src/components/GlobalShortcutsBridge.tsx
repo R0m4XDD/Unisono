@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import usePlayerStore from '../store/playerStore';
+import { useAudioStudioStore } from '../store/audioStudioStore';
 import { unisono, type ShortcutAction } from '../unisono';
 import type { UnifiedTrack } from '@shared/types';
 
@@ -9,8 +10,6 @@ function toProviderId(id?: string): UnifiedTrack['providerId'] {
 	}
 	return 'ytmusic';
 }
-
-const VOLUME_STEP = 0.05;
 
 export function GlobalShortcutsBridge(): null {
 	useEffect(() => {
@@ -59,7 +58,9 @@ export function GlobalShortcutsBridge(): null {
 
 			if (action === 'volume-up' || action === 'volume-down') {
 				const base = state.isMuted ? 0 : state.volume;
-				const delta = action === 'volume-up' ? VOLUME_STEP : -VOLUME_STEP;
+				const step =
+					Math.max(1, Math.min(100, useAudioStudioStore.getState().volumeStepPercent || 5)) / 100;
+				const delta = action === 'volume-up' ? step : -step;
 				const nextVol = Math.max(0, Math.min(1, Math.round((base + delta) * 100) / 100));
 				state.setVolume(nextVol);
 				unisono.hud.show({

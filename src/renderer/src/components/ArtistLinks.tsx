@@ -2,10 +2,31 @@
 import { useNavigate } from 'react-router-dom';
 import { cn } from '../lib/utils';
 
+export function buildArtistUrl(
+	name: string,
+	hint?: {
+		trackTitle?: string;
+		source?: string;
+		sourceTrackId?: string;
+		providerArtistId?: string;
+	}
+): string {
+	const params = new URLSearchParams();
+	if (hint?.trackTitle) params.set('track', hint.trackTitle);
+	if (hint?.source && hint.source !== 'local') params.set('source', hint.source);
+	if (hint?.sourceTrackId) params.set('trackId', hint.sourceTrackId);
+	if (hint?.providerArtistId) params.set('artistId', hint.providerArtistId);
+	const qs = params.toString();
+	return `/artist/${encodeURIComponent(name)}${qs ? `?${qs}` : ''}`;
+}
+
 interface ArtistLinksProps {
 	artists: string | string[];
 	className?: string;
 	linkClassName?: string;
+	trackTitle?: string;
+	source?: string;
+	sourceTrackId?: string;
 }
 
 export function splitArtists(artists: string | string[]): string[] {
@@ -33,6 +54,9 @@ export function ArtistLinks({
 	artists,
 	className,
 	linkClassName,
+	trackTitle,
+	source,
+	sourceTrackId,
 }: ArtistLinksProps): React.ReactElement {
 	const navigate = useNavigate();
 	const list = splitArtists(artists);
@@ -50,7 +74,7 @@ export function ArtistLinks({
 						onClick={e => {
 							e.stopPropagation();
 							e.preventDefault();
-							navigate(`/artist/${encodeURIComponent(name)}`);
+							navigate(buildArtistUrl(name, { trackTitle, source, sourceTrackId }));
 						}}
 						onMouseDown={e => e.stopPropagation()}
 						className={cn(

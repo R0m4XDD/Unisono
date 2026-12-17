@@ -31,6 +31,7 @@ interface ImportedUrlResult {
 	kind: 'track' | 'playlist';
 	source: 'youtube' | 'soundcloud' | 'spotify';
 	name: string;
+	cover?: string;
 	tracks: UnifiedTrack[];
 }
 
@@ -311,8 +312,15 @@ contextBridge.exposeInMainWorld('unisono', {
 		searchAll: async (query: string): Promise<UnifiedTrack[]> => {
 			return ipcRenderer.invoke('unisono:providers:searchAll', query);
 		},
-		getArtistProfile: (artistName: string) =>
-			ipcRenderer.invoke('unisono:providers:getArtistProfile', artistName),
+		getArtistProfile: (
+			artistName: string,
+			hint?: {
+				trackTitle?: string;
+				source?: string;
+				sourceTrackId?: string;
+				providerArtistId?: string;
+			}
+		) => ipcRenderer.invoke('unisono:providers:getArtistProfile', artistName, hint),
 		searchArtists: (query: string) => ipcRenderer.invoke('unisono:providers:searchArtists', query),
 		getAlbumDetails: (
 			albumId: string,
@@ -346,8 +354,16 @@ contextBridge.exposeInMainWorld('unisono', {
 			return ipcRenderer.invoke('unisono:providers:findMusicVideo', title, artist);
 		},
 
-		importUrl: async (url: string): Promise<ImportedUrlResult | null> => {
-			return ipcRenderer.invoke('unisono:providers:importUrl', url);
+		importUrl: async (url: string, importId?: string): Promise<ImportedUrlResult | null> => {
+			return ipcRenderer.invoke('unisono:providers:importUrl', url, importId);
+		},
+
+		onImportProgress: (cb: (event: unknown) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => cb(payload);
+			ipcRenderer.on('unisono:providers:importProgress', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:providers:importProgress', listener);
+			};
 		},
 	},
 
@@ -457,6 +473,53 @@ contextBridge.exposeInMainWorld('unisono', {
 		},
 		getOffset: async (artist: string, title: string): Promise<number> => {
 			return ipcRenderer.invoke('unisono:lyrics:getOffset', artist, title);
+		},
+		searchCandidates: async (
+			query: string
+		): Promise<
+			Array<{
+				id: string;
+				title: string;
+				artist: string;
+				source: 'lrclib' | 'netease' | 'kugou' | 'genius';
+				hasSynced: boolean;
+				duration?: number;
+				url?: string;
+				providerId?: string;
+				syncedLyrics?: string;
+				plainLyrics?: string;
+			}>
+		> => {
+			return ipcRenderer.invoke('unisono:lyrics:searchCandidates', query);
+		},
+		selectCandidate: async (
+			candidate: {
+				id: string;
+				title: string;
+				artist: string;
+				source: 'lrclib' | 'netease' | 'kugou' | 'genius';
+				hasSynced: boolean;
+				duration?: number;
+				url?: string;
+				providerId?: string;
+				syncedLyrics?: string;
+				plainLyrics?: string;
+			},
+			targetArtist: string,
+			targetTitle: string
+		): Promise<{
+			syncedLyrics?: string;
+			plainLyrics?: string;
+			source?: string;
+			error?: string;
+			offsetMs?: number;
+		}> => {
+			return ipcRenderer.invoke(
+				'unisono:lyrics:selectCandidate',
+				candidate,
+				targetArtist,
+				targetTitle
+			);
 		},
 		searchByText: async (
 			snippet: string

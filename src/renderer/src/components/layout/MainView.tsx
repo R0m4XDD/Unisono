@@ -1,5 +1,6 @@
 import React from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { NavigationTabsBar } from './NavigationTabsBar';
 
 export function MainView() {
 	const location = useLocation();
@@ -13,6 +14,7 @@ export function MainView() {
 					zIndex: -1,
 				}}
 			/>
+			<NavigationTabsBar />
 			<div
 				key={location.pathname}
 				className="unisono-page-enter flex-1 flex flex-col min-h-0 overflow-hidden"

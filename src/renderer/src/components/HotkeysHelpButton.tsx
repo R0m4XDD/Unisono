@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, Keyboard, X } from 'lucide-react';
+import { useAudioStudioStore } from '../store/audioStudioStore';
 
 interface HotkeyRow {
 	keys: string[];
@@ -47,7 +48,9 @@ function HotkeyList({ rows }: { rows: HotkeyRow[] }): React.ReactElement {
 					className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 bg-white/[0.03] border border-white/[0.06]"
 				>
 					<div className="min-w-0">
-						<p className="text-xs font-medium text-foreground truncate">{row.label}</p>
+						<p className="text-xs font-medium text-foreground truncate">
+							{row.label.replace('5%', `${useAudioStudioStore.getState().volumeStepPercent}%`)}
+						</p>
 						{row.hint && <p className="text-[10px] text-muted-foreground">{row.hint}</p>}
 					</div>
 					<div className="flex items-center gap-1 shrink-0">

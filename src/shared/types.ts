@@ -116,6 +116,7 @@ export interface Playlist {
 	createdAt: string;
 	isSystem?: boolean;
 	position: number;
+	autoCovers?: string[];
 }
 
 export interface LibraryScanProgress {

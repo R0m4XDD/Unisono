@@ -48,6 +48,7 @@ interface ArtistHit {
 	picture?: string;
 	fans?: number;
 	source: 'deezer' | 'soundcloud' | 'apple' | 'tracks';
+	providerArtistId?: string;
 }
 
 function formatFansCount(n?: number, source?: ArtistHit['source']): string {
@@ -373,7 +374,14 @@ function SearchTrackRow({
 					{track.title}
 				</p>
 				<div className="text-xs text-muted-foreground truncate">
-					<ArtistLinks artists={track.artists} />
+					<ArtistLinks
+						artists={track.artists}
+						trackTitle={track.title}
+						source={track.sources?.[0]?.providerId}
+						sourceTrackId={
+							track?.sources?.[0]?.trackId || track?.sources?.[0]?.providerTrackId || track?.id
+						}
+					/>
 				</div>
 			</div>
 
@@ -624,7 +632,17 @@ export function SearchPage() {
 						<button
 							key={artist.name}
 							type="button"
-							onClick={() => navigate(`/artist/${encodeURIComponent(artist.name)}`)}
+							onClick={() =>
+								navigate(
+									(() => {
+										const p = new URLSearchParams();
+										if (artist.source) p.set('source', artist.source);
+										if (artist.providerArtistId) p.set('artistId', artist.providerArtistId);
+										const qs = p.toString();
+										return `/artist/${encodeURIComponent(artist.name)}${qs ? `?${qs}` : ''}`;
+									})()
+								)
+							}
 							className={cn(
 								'group flex items-center gap-3 p-2.5 text-left transition-all cursor-pointer',
 								layoutMode === 'fluent' &&
@@ -1185,7 +1203,16 @@ export function SearchPage() {
 								{displayBestMatch.title}
 							</h2>
 							<p className="text-xs text-muted-foreground truncate">
-								<ArtistLinks artists={displayBestMatch.artists} />
+								<ArtistLinks
+									artists={displayBestMatch.artists}
+									trackTitle={displayBestMatch?.title}
+									source={displayBestMatch?.sources?.[0]?.providerId}
+									sourceTrackId={
+										displayBestMatch?.sources?.[0]?.trackId ||
+										displayBestMatch?.sources?.[0]?.providerTrackId ||
+										displayBestMatch?.id
+									}
+								/>
 								{displayBestMatch.duration > 0 && ` • ${formatTime(displayBestMatch.duration)}`}
 							</p>
 						</div>
@@ -1290,7 +1317,16 @@ export function SearchPage() {
 										{displayBestMatch.title}
 									</h2>
 									<p className="text-xs text-muted-foreground truncate mt-0.5">
-										<ArtistLinks artists={displayBestMatch.artists} />
+										<ArtistLinks
+											artists={displayBestMatch.artists}
+											trackTitle={displayBestMatch?.title}
+											source={displayBestMatch?.sources?.[0]?.providerId}
+											sourceTrackId={
+												displayBestMatch?.sources?.[0]?.trackId ||
+												displayBestMatch?.sources?.[0]?.providerTrackId ||
+												displayBestMatch?.id
+											}
+										/>
 									</p>
 								</div>
 							</div>
@@ -1424,7 +1460,16 @@ export function SearchPage() {
 									{displayBestMatch.title}
 								</h2>
 								<p className="text-xs text-foreground/75 truncate mt-0.5">
-									<ArtistLinks artists={displayBestMatch.artists} />
+									<ArtistLinks
+										artists={displayBestMatch.artists}
+										trackTitle={displayBestMatch?.title}
+										source={displayBestMatch?.sources?.[0]?.providerId}
+										sourceTrackId={
+											displayBestMatch?.sources?.[0]?.trackId ||
+											displayBestMatch?.sources?.[0]?.providerTrackId ||
+											displayBestMatch?.id
+										}
+									/>
 								</p>
 							</div>
 
@@ -1518,7 +1563,16 @@ export function SearchPage() {
 
 					<h2 className="text-sm font-bold text-foreground truncate">{displayBestMatch.title}</h2>
 					<p className="text-xs text-muted-foreground truncate mt-0.5">
-						<ArtistLinks artists={displayBestMatch.artists} />
+						<ArtistLinks
+							artists={displayBestMatch.artists}
+							trackTitle={displayBestMatch?.title}
+							source={displayBestMatch?.sources?.[0]?.providerId}
+							sourceTrackId={
+								displayBestMatch?.sources?.[0]?.trackId ||
+								displayBestMatch?.sources?.[0]?.providerTrackId ||
+								displayBestMatch?.id
+							}
+						/>
 					</p>
 
 					<div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-border/40">
@@ -1703,7 +1757,16 @@ export function SearchPage() {
 									</span>
 								</div>
 								<div className="text-xs text-muted-foreground truncate">
-									<ArtistLinks artists={track?.artists ?? [hit.artist]} />
+									<ArtistLinks
+										artists={track?.artists ?? [hit.artist]}
+										trackTitle={track?.title}
+										source={track?.sources?.[0]?.providerId}
+										sourceTrackId={
+											track?.sources?.[0]?.trackId ||
+											track?.sources?.[0]?.providerTrackId ||
+											track?.id
+										}
+									/>
 								</div>
 								<p className="text-xs text-foreground/80 italic line-clamp-2 mt-1">
 									«{highlightQueryWords(hit.matchedLine)}»

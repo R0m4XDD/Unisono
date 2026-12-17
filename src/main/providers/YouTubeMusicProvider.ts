@@ -6,7 +6,7 @@ import {
 	MusicVideoResult,
 } from '../../shared/types';
 import { Ytdl, chooseFormat, SearchType, Quality } from '@distube/ytdl-core';
-import { getProxyUrl } from '../proxy/streamProxy';
+import { getProxyUrl, probeStreamUrl } from '../proxy/streamProxy';
 import { onNetworkProxyChanged } from '../network/NetworkProxyService';
 import { filterAndRankTracks } from './deduplicator';
 
@@ -693,7 +693,7 @@ export class YouTubeMusicProvider implements MusicProvider {
 		const promise = Promise.race([
 			this.fetchStream(trackId, forceRefresh),
 			new Promise<string>((_, reject) =>
-				setTimeout(() => reject(new Error(`YouTube stream timeout for ${trackId}`)), 12000)
+				setTimeout(() => reject(new Error(`YouTube stream timeout for ${trackId}`)), 9500)
 			),
 		]);
 		this.pendingRequests.set(trackId, promise);
@@ -709,51 +709,166 @@ export class YouTubeMusicProvider implements MusicProvider {
 		}
 	}
 
+	private async fetchInnertubeIosAudioUrl(
+		trackId: string,
+		preferWebm = false
+	): Promise<{ url: string; mimeType: string } | null> {
+		try {
+			const res = await globalThis.fetch(
+				'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+				{
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'User-Agent':
+							'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+					},
+					body: JSON.stringify({
+						videoId: trackId,
+						context: {
+							client: {
+								clientName: 'IOS',
+								clientVersion: '20.10.4',
+								deviceMake: 'Apple',
+								deviceModel: 'iPhone16,2',
+								osName: 'iPhone',
+								osVersion: '18.3.2.22D82',
+								hl: 'en',
+								gl: 'US',
+							},
+						},
+						contentCheckOk: true,
+						racyCheckOk: true,
+					}),
+					signal: AbortSignal.timeout(2500),
+				}
+			);
+			if (!res.ok) return null;
+
+			interface InnertubeFormat {
+				url?: string;
+				mimeType?: string;
+				bitrate?: number;
+				averageBitrate?: number;
+			}
+			const json = (await res.json()) as {
+				playabilityStatus?: { status?: string };
+				streamingData?: {
+					adaptiveFormats?: InnertubeFormat[];
+					formats?: InnertubeFormat[];
+				};
+			};
+			if (json.playabilityStatus?.status && json.playabilityStatus.status !== 'OK') {
+				return null;
+			}
+
+			const all = [
+				...(json.streamingData?.adaptiveFormats ?? []),
+				...(json.streamingData?.formats ?? []),
+			].filter(f => Boolean(f.url) && (f.mimeType || '').startsWith('audio/'));
+			if (all.length === 0) return null;
+
+			const sortByBitrate = (arr: InnertubeFormat[]): InnertubeFormat[] =>
+				[...arr].sort(
+					(a, b) => (b.averageBitrate ?? b.bitrate ?? 0) - (a.averageBitrate ?? a.bitrate ?? 0)
+				);
+
+			const preferred = sortByBitrate(
+				all.filter(f =>
+					preferWebm
+						? (f.mimeType || '').includes('audio/webm')
+						: (f.mimeType || '').includes('audio/mp4')
+				)
+			);
+			const chosen = preferred[0] ?? sortByBitrate(all)[0];
+			if (!chosen?.url) return null;
+			return { url: chosen.url, mimeType: chosen.mimeType || 'audio/mp4' };
+		} catch {
+			return null;
+		}
+	}
+
 	private async fetchStream(trackId: string, preferAltFormat = false): Promise<string> {
 		console.log(
 			`[YouTubeMusicProvider] fetchStream called for trackId: ${trackId}${preferAltFormat ? ' (altFormat)' : ''}`
 		);
+
+		const candidates: Array<{ url: string; mimeType: string; label: string }> = [];
+		const seenUrls = new Set<string>();
+		const pushCandidate = (url?: string, mimeType?: string, label = 'ytdl'): void => {
+			if (!url || seenUrls.has(url)) return;
+			seenUrls.add(url);
+			candidates.push({ url, mimeType: mimeType || 'audio', label });
+		};
 
 		try {
 			const info = await this.ytdl.getInfo(trackId);
 			const nonHlsFormats = info.formats.filter(f => f && f.url && !f.isHLS);
 			const formatPool = nonHlsFormats.length > 0 ? nonHlsFormats : info.formats;
 
-			let format = preferAltFormat
-				? formatPool
-						.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/mp4'))
-						.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0]
-				: undefined;
+			const bestMp4Audio = formatPool
+				.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/mp4'))
+				.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0];
+			const bestWebmAudio = formatPool
+				.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/webm'))
+				.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0];
 
-			if (!format || !format.url) {
-				format = chooseFormat(formatPool, {
-					quality: Quality.HighestAudio,
-					filter: { hasAudio: true, hasVideo: false },
-				});
-			}
-			if (!format || !format.url) {
-				format = chooseFormat(formatPool, {
-					quality: Quality.HighestAudio,
-					filter: { hasAudio: true },
-				});
-			}
+			const highestAudio = chooseFormat(formatPool, {
+				quality: Quality.HighestAudio,
+				filter: { hasAudio: true, hasVideo: false },
+			});
+			const anyAudio = chooseFormat(formatPool, {
+				quality: Quality.HighestAudio,
+				filter: { hasAudio: true },
+			});
 
-			if (!format || !format.url) {
-				throw new Error('Could not find suitable audio format');
+			if (preferAltFormat) {
+				pushCandidate(bestWebmAudio?.url, bestWebmAudio?.mimeType, 'ytdl-webm');
+				pushCandidate(bestMp4Audio?.url, bestMp4Audio?.mimeType, 'ytdl-mp4');
+			} else {
+				pushCandidate(highestAudio?.url, highestAudio?.mimeType, 'ytdl-best');
+				pushCandidate(bestMp4Audio?.url, bestMp4Audio?.mimeType, 'ytdl-mp4');
+				pushCandidate(bestWebmAudio?.url, bestWebmAudio?.mimeType, 'ytdl-webm');
 			}
-
-			const directStreamUrl = format.url;
-			console.log(
-				`[YouTubeMusicProvider] Got direct stream URL from youtube for ${trackId} (${format.mimeType || 'audio'})`
+			pushCandidate(anyAudio?.url, anyAudio?.mimeType, 'ytdl-any');
+		} catch (ytdlErr) {
+			console.warn(
+				`[YouTubeMusicProvider] ytdl.getInfo failed for ${trackId}, trying IOS fallback:`,
+				ytdlErr
 			);
-
-			const proxyUrl = await getProxyUrl(directStreamUrl);
-			console.log(`[YouTubeMusicProvider] Returning proxy URL: ${proxyUrl.substring(0, 100)}...`);
-			return proxyUrl;
-		} catch (error) {
-			console.error(`[YouTubeMusicProvider] fetchStream error for ${trackId}:`, error);
-			throw error;
 		}
+
+		// Проверяем до 2 разных кандидатов из ytdl живым probe (bytes=0-1), чтобы не отдавать 403 в плеер
+		for (const cand of candidates.slice(0, 2)) {
+			const alive = await probeStreamUrl(cand.url, 1800);
+			if (alive) {
+				console.log(
+					`[YouTubeMusicProvider] Got verified stream URL (${cand.label}) for ${trackId} (${cand.mimeType})`
+				);
+				const proxyUrl = await getProxyUrl(cand.url);
+				console.log(`[YouTubeMusicProvider] Returning proxy URL: ${proxyUrl.substring(0, 100)}...`);
+				return proxyUrl;
+			}
+			console.warn(
+				`[YouTubeMusicProvider] Stream probe rejected (${cand.label}) for ${trackId}, trying next...`
+			);
+		}
+
+		// Фолбэк: прямой Innertube IOS клиент (20.10.4)
+		const iosStream = await this.fetchInnertubeIosAudioUrl(trackId, preferAltFormat);
+		if (iosStream?.url) {
+			const iosAlive = await probeStreamUrl(iosStream.url, 1500);
+			if (iosAlive) {
+				console.log(
+					`[YouTubeMusicProvider] Got verified IOS fallback stream for ${trackId} (${iosStream.mimeType})`
+				);
+				const proxyUrl = await getProxyUrl(iosStream.url);
+				console.log(`[YouTubeMusicProvider] Returning proxy URL: ${proxyUrl.substring(0, 100)}...`);
+				return proxyUrl;
+			}
+		}
+
+		throw new Error(`YouTube stream returned 403/unavailable for ${trackId}`);
 	}
 
 	private async performYouTubeSearch(

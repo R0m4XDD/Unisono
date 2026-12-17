@@ -844,6 +844,19 @@ function createWindow(): BrowserWindow {
 		titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
 	});
 
+	mainWindow.on('app-command', (_e, cmd) => {
+		if (!mainWindow || mainWindow.isDestroyed()) return;
+		if (cmd === 'browser-backward') {
+			void mainWindow.webContents.executeJavaScript(
+				"window.dispatchEvent(new CustomEvent('unisono:nav:history', { detail: 'back' }))"
+			);
+		} else if (cmd === 'browser-forward') {
+			void mainWindow.webContents.executeJavaScript(
+				"window.dispatchEvent(new CustomEvent('unisono:nav:history', { detail: 'forward' }))"
+			);
+		}
+	});
+
 	let revealed = false;
 	const revealMainWindow = (): void => {
 		if (revealed || !mainWindow || mainWindow.isDestroyed()) return;

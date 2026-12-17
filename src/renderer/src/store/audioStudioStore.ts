@@ -100,6 +100,7 @@ interface PersistedStudioState extends DspStudioState {
 	preservePitch: boolean;
 	smartCueEnabled: boolean;
 	edgeControlsEnabled: boolean;
+	volumeStepPercent: number;
 	outputDeviceId: string;
 	ambient: AmbientLevels;
 	bookmarksByTrack: Record<string, TrackCueBookmark[]>;
@@ -142,6 +143,7 @@ function loadInitialStudio(): PersistedStudioState {
 		preservePitch: true,
 		smartCueEnabled: false,
 		edgeControlsEnabled: true,
+		volumeStepPercent: 5,
 		balance: 0,
 		outputDeviceId: 'default',
 		ambient: { rain: 0, vinyl: 0, storm: 0, city: 0 },
@@ -185,6 +187,10 @@ function loadInitialStudio(): PersistedStudioState {
 			preservePitch: parsed.preservePitch !== false,
 			smartCueEnabled: Boolean(parsed.smartCueEnabled),
 			edgeControlsEnabled: parsed.edgeControlsEnabled !== false,
+			volumeStepPercent:
+				typeof parsed.volumeStepPercent === 'number' && Number.isFinite(parsed.volumeStepPercent)
+					? Math.max(1, Math.min(100, Math.round(parsed.volumeStepPercent)))
+					: 5,
 			balance:
 				typeof parsed.balance === 'number' && Number.isFinite(parsed.balance)
 					? Math.max(-1, Math.min(1, parsed.balance))
@@ -267,6 +273,7 @@ interface AudioStudioStore extends PersistedStudioState {
 	resetPitchTempo: () => void;
 	setSmartCueEnabled: (enabled: boolean) => void;
 	setEdgeControlsEnabled: (enabled: boolean) => void;
+	setVolumeStepPercent: (percent: number) => void;
 	setBalance: (balance: number) => void;
 	setOutputDeviceId: (deviceId: string) => Promise<void>;
 	setAmbientChannel: (key: keyof AmbientLevels, value: number) => void;
@@ -343,6 +350,7 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 			preservePitch: s.preservePitch,
 			smartCueEnabled: s.smartCueEnabled,
 			edgeControlsEnabled: s.edgeControlsEnabled,
+			volumeStepPercent: s.volumeStepPercent,
 			balance: s.balance,
 			outputDeviceId: s.outputDeviceId,
 			ambient: s.ambient,
@@ -531,6 +539,12 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 
 		setEdgeControlsEnabled: edgeControlsEnabled => {
 			set({ edgeControlsEnabled });
+			persistStudio(extractPersisted());
+		},
+
+		setVolumeStepPercent: percent => {
+			const clamped = Math.max(1, Math.min(100, Math.round(percent)));
+			set({ volumeStepPercent: clamped });
 			persistStudio(extractPersisted());
 		},
 

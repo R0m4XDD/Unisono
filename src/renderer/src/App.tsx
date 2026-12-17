@@ -26,6 +26,7 @@ import { GameAutoRulesBridge } from './components/GameAutoRulesBridge';
 import { EdgeControlsBridge } from './components/EdgeControlsBridge';
 import { BpmBridge } from './components/BpmBridge';
 import { HotkeysHelpButton } from './components/HotkeysHelpButton';
+import { ProfileSwitcherButton } from './components/ProfileSwitcherButton';
 import { StartupSplash, playWindowExitAnimation } from './components/StartupSplash';
 
 export default function App() {
@@ -283,6 +284,7 @@ export default function App() {
 						>
 							⌘+K
 						</button>
+						<ProfileSwitcherButton />
 						<HotkeysHelpButton />
 						<button
 							id="minimizeBtn"

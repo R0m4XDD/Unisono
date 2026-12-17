@@ -30,7 +30,7 @@ const CORS_HEADERS: Record<string, string> = {
 const CHROME_UA =
 	'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const ANDROID_YT_UA = 'com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip';
-const IOS_YT_UA = 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)';
+const IOS_YT_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
 
 function safeWriteHead(
 	res: http.ServerResponse,
@@ -56,11 +56,20 @@ interface ProxyOptions {
 	range?: string;
 	redirectCount?: number;
 	maxRedirects?: number;
-	minimalHeaders?: boolean;
+	attempt?: number;
 }
 
 function isGoogleVideoUrl(parsed: URL): boolean {
 	return parsed.hostname.includes('googlevideo.com');
+}
+
+function getGoogleVideoIpFamily(parsed: URL): 4 | 6 | undefined {
+	if (!isGoogleVideoUrl(parsed)) return undefined;
+	const ip = (parsed.searchParams.get('ip') || '').trim();
+	if (!ip) return undefined;
+	if (ip.includes(':')) return 6;
+	if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return 4;
+	return undefined;
 }
 
 function isSoundCloudUrl(parsed: URL): boolean {
@@ -104,33 +113,48 @@ function rewriteM3u8(body: string, baseUrl: string, proxyPort: number): string {
 }
 
 function buildUpstreamHeaders(parsed: URL, opts: ProxyOptions): Record<string, string> {
+	const attempt = opts.attempt ?? 0;
 	const headers: Record<string, string> = {
 		Accept: '*/*',
 	};
 
 	if (isGoogleVideoUrl(parsed)) {
 		const client = (parsed.searchParams.get('c') || '').toUpperCase();
-		if (opts.minimalHeaders) {
+		const isWebClient =
+			client === 'WEB_REMIX' || client.startsWith('WEB') || client.startsWith('TV');
+
+		if (attempt === 0) {
+			if (client.startsWith('ANDROID')) {
+				headers['User-Agent'] = ANDROID_YT_UA;
+			} else if (client.startsWith('IOS')) {
+				headers['User-Agent'] = IOS_YT_UA;
+			} else if (client === 'WEB_REMIX') {
+				headers['User-Agent'] = CHROME_UA;
+				headers['Origin'] = 'https://music.youtube.com';
+				headers['Referer'] = 'https://music.youtube.com/';
+			} else if (client.startsWith('WEB') || client.startsWith('TV')) {
+				headers['User-Agent'] = CHROME_UA;
+				headers['Origin'] = 'https://www.youtube.com';
+				headers['Referer'] = 'https://www.youtube.com/';
+			} else {
+				headers['User-Agent'] = CHROME_UA;
+			}
+		} else if (attempt === 1) {
+			// Переключаем наличие Origin/Referer на противоположное от первой попытки
 			headers['User-Agent'] = CHROME_UA;
-		} else if (client.startsWith('ANDROID')) {
-			headers['User-Agent'] = ANDROID_YT_UA;
-		} else if (client.startsWith('IOS')) {
-			headers['User-Agent'] = IOS_YT_UA;
-		} else if (client === 'WEB_REMIX') {
-			headers['User-Agent'] = CHROME_UA;
-			headers['Origin'] = 'https://music.youtube.com';
-			headers['Referer'] = 'https://music.youtube.com/';
-		} else if (client.startsWith('WEB') || client.startsWith('TV')) {
-			headers['User-Agent'] = CHROME_UA;
-			headers['Origin'] = 'https://www.youtube.com';
-			headers['Referer'] = 'https://www.youtube.com/';
+			if (!isWebClient) {
+				headers['Origin'] = 'https://www.youtube.com';
+				headers['Referer'] = 'https://www.youtube.com/';
+			}
 		} else {
-			headers['User-Agent'] = CHROME_UA;
+			headers['User-Agent'] = ANDROID_YT_UA;
 		}
 	} else if (isSoundCloudUrl(parsed)) {
 		headers['User-Agent'] = CHROME_UA;
-		headers['Referer'] = 'https://soundcloud.com/';
-		headers['Origin'] = 'https://soundcloud.com';
+		if (attempt === 0) {
+			headers['Referer'] = 'https://soundcloud.com/';
+			headers['Origin'] = 'https://soundcloud.com';
+		}
 	} else {
 		headers['User-Agent'] = CHROME_UA;
 	}
@@ -166,6 +190,7 @@ async function proxyToUrl(
 
 	const transport = parsedUrl.protocol === 'http:' ? http : https;
 	const proxyAgent = getUpstreamProxyAgent(parsedUrl.protocol === 'https:');
+	const ipFamily = !proxyAgent ? getGoogleVideoIpFamily(parsedUrl) : undefined;
 	const requestOpts: https.RequestOptions = {
 		hostname: parsedUrl.hostname,
 		port: parsedUrl.port || (parsedUrl.protocol === 'http:' ? 80 : 443),
@@ -173,6 +198,7 @@ async function proxyToUrl(
 		method: opts.method === 'HEAD' ? 'HEAD' : 'GET',
 		headers: buildUpstreamHeaders(parsedUrl, opts),
 		timeout: 15000,
+		...(ipFamily ? { family: ipFamily } : {}),
 		...(proxyAgent ? { agent: proxyAgent } : {}),
 	};
 
@@ -181,6 +207,7 @@ async function proxyToUrl(
 		const location = proxyRes.headers.location;
 
 		if (location && [301, 302, 303, 307, 308].includes(status)) {
+			res.off('close', onClose);
 			proxyRes.resume();
 			const nextUrl = new URL(location, targetUrl).toString();
 			proxyToUrl(
@@ -192,10 +219,12 @@ async function proxyToUrl(
 			return;
 		}
 
-		// Если googlevideo вернул 403 с клиентскими заголовками — пробуем 1 раз с минимальными заголовками
-		if (status === 403 && isGoogleVideoUrl(parsedUrl) && !opts.minimalHeaders) {
+		const currentAttempt = opts.attempt ?? 0;
+		const maxAttempts = isGoogleVideoUrl(parsedUrl) ? 2 : isSoundCloudUrl(parsedUrl) ? 1 : 0;
+		if (status === 403 && currentAttempt < maxAttempts) {
+			res.off('close', onClose);
 			proxyRes.resume();
-			proxyToUrl(res, targetUrl, { ...opts, minimalHeaders: true }, req).catch(() =>
+			proxyToUrl(res, targetUrl, { ...opts, attempt: currentAttempt + 1 }, req).catch(() =>
 				sendError(res, 403, 'Forbidden')
 			);
 			return;
@@ -244,10 +273,12 @@ async function proxyToUrl(
 		safeWriteHead(res, status, responseHeaders);
 
 		proxyRes.on('error', () => {
+			res.off('close', onClose);
 			if (!res.writableEnded) res.destroy();
 		});
 
 		proxyRes.on('end', () => {
+			res.off('close', onClose);
 			if (!res.writableEnded) res.end();
 			if (status >= 400) {
 				console.log(`[Proxy] Response: ${targetUrl.substring(0, 100)}... - ${status}`);
@@ -257,9 +288,10 @@ async function proxyToUrl(
 		proxyRes.pipe(res, { end: true });
 	});
 
-	res.on('close', () => {
+	const onClose = (): void => {
 		if (!res.writableEnded) proxyReq.destroy();
-	});
+	};
+	res.once('close', onClose);
 
 	proxyReq.on('timeout', () => {
 		console.warn(`[Proxy] Upstream timeout for ${targetUrl.substring(0, 100)}`);
@@ -455,4 +487,83 @@ export async function getProxyUrl(targetUrl: string): Promise<string> {
 export async function getCacheProxyUrl(cacheKey: string): Promise<string> {
 	const port = await startStreamProxy();
 	return `http://127.0.0.1:${port}/cache?key=${encodeURIComponent(cacheKey)}`;
+}
+
+export async function probeStreamUrl(targetUrl: string, timeoutMs = 1800): Promise<boolean> {
+	const tryOnce = (urlStr: string, attempt: number, redirects: number): Promise<boolean> =>
+		new Promise(resolve => {
+			if (redirects > 4) {
+				resolve(false);
+				return;
+			}
+			let parsedUrl: URL;
+			try {
+				parsedUrl = new URL(urlStr);
+			} catch {
+				resolve(false);
+				return;
+			}
+
+			const transport = parsedUrl.protocol === 'http:' ? http : https;
+			const proxyAgent = getUpstreamProxyAgent(parsedUrl.protocol === 'https:');
+			const ipFamily = !proxyAgent ? getGoogleVideoIpFamily(parsedUrl) : undefined;
+			const reqOpts: https.RequestOptions = {
+				hostname: parsedUrl.hostname,
+				port: parsedUrl.port || (parsedUrl.protocol === 'http:' ? 80 : 443),
+				path: parsedUrl.pathname + parsedUrl.search,
+				method: 'GET',
+				headers: buildUpstreamHeaders(parsedUrl, {
+					method: 'GET',
+					range: 'bytes=0-',
+					attempt,
+				}),
+				timeout: timeoutMs,
+				...(ipFamily ? { family: ipFamily } : {}),
+				...(proxyAgent ? { agent: proxyAgent } : {}),
+			};
+
+			let settled = false;
+			const finish = (ok: boolean): void => {
+				if (settled) return;
+				settled = true;
+				resolve(ok);
+			};
+
+			const probeReq = transport.request(reqOpts, probeRes => {
+				const status = probeRes.statusCode ?? 0;
+				const loc = probeRes.headers.location;
+				probeRes.destroy();
+
+				if (loc && [301, 302, 303, 307, 308].includes(status)) {
+					try {
+						const nextUrl = new URL(loc, urlStr).toString();
+						void tryOnce(nextUrl, attempt, redirects + 1).then(finish);
+					} catch {
+						finish(false);
+					}
+					return;
+				}
+
+				const maxAttempts = isGoogleVideoUrl(parsedUrl) ? 1 : 0;
+				if (status === 403 && attempt < maxAttempts) {
+					void tryOnce(urlStr, attempt + 1, redirects).then(finish);
+					return;
+				}
+
+				finish(status >= 200 && status < 300);
+			});
+
+			probeReq.on('timeout', () => {
+				probeReq.destroy();
+				finish(false);
+			});
+
+			probeReq.on('error', () => {
+				finish(false);
+			});
+
+			probeReq.end();
+		});
+
+	return tryOnce(targetUrl, 0, 0);
 }
