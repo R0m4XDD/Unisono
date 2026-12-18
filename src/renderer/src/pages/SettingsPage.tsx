@@ -53,6 +53,7 @@ import { cn } from '@renderer/lib/utils';
 import { EqualizerPanel } from '../components/EqualizerPanel';
 import { BlacklistSettingsCard } from '../components/BlacklistSettingsCard';
 import { ProfilesSettingsCard } from '../components/ProfilesSettingsCard';
+import { TraySettingsCard } from '../components/TraySettingsCard';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { unisono, type RemoteServerInfo, type AudioCacheStats } from '../unisono';
 import {
@@ -1618,7 +1619,7 @@ export function SettingsPage() {
 					{/* === ПЛЕЕР: Геймерский оверлей, кроссфейд, приватный режим и импорт === */}
 					{showSection(
 						'playback',
-						'геймерский оверлей game overlay click-through игры alt+shift+o кроссфейд crossfade ghost mode приватный режим буфер обмена перехват ссылок импорт плейлист spotify youtube soundcloud taskbar панель задач'
+						'геймерский оверлей game overlay click-through игры alt+shift+o кроссфейд crossfade ghost mode приватный режим буфер обмена перехват ссылок импорт плейлист spotify youtube soundcloud taskbar панель задач трей tray tray-only сворачивать фон 0% gpu запуск в трее автозапуск windows старт'
 					) && (
 						<div className={`${CARD_CLS} p-5 space-y-4`}>
 							<div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1853,6 +1854,9 @@ export function SettingsPage() {
 									</div>
 								</div>
 							</div>
+
+							{/* Системный трей и режим Tray-Only */}
+							<TraySettingsCard />
 
 							{/* Локальный офлайн-кэш «на лету» */}
 							<div className="p-3.5 rounded-xl bg-background/75 border border-border/70 space-y-3">

@@ -33,6 +33,17 @@ import {
 	setGameWatcherListener,
 	stopGameWatcher,
 } from './system/gameWatcher';
+import {
+	initAppTray,
+	registerTrayHandlers,
+	destroyAppTray,
+	isTrayOnlyEnabled,
+	isWindowHiddenToTray,
+	isAppQuittingNow,
+	markAppQuitting,
+	notifyWindowHiddenState,
+	shouldStartHiddenInTray,
+} from './system/trayService';
 import { registerUpdaterHandlers } from './updater/AppUpdaterService';
 import {
 	initNetworkProxy,
@@ -434,6 +445,7 @@ async function showGameOverlayToast(payload: GameOverlayToastPayload): Promise<b
 }
 
 app.on('before-quit', () => {
+	markAppQuitting();
 	if (hudHideTimer) clearTimeout(hudHideTimer);
 	if (hudWindow && !hudWindow.isDestroyed()) {
 		hudWindow.destroy();
@@ -756,6 +768,7 @@ function registerIpcHandlers(): void {
 let isShuttingDown = false;
 
 function cleanupAuxiliaryAndServices(): void {
+	destroyAppTray();
 	folderWatcher.stop();
 	if (hudHideTimer) {
 		clearTimeout(hudHideTimer);
@@ -872,8 +885,16 @@ function createWindow(): BrowserWindow {
 		});
 	};
 
-	mainWindow.once('ready-to-show', revealMainWindow);
-	setTimeout(revealMainWindow, 1200);
+	const startHidden = shouldStartHiddenInTray(process.argv);
+	if (startHidden) {
+		revealed = true;
+		mainWindow.webContents.once('did-finish-load', () => {
+			notifyWindowHiddenState(true);
+		});
+	} else {
+		mainWindow.once('ready-to-show', revealMainWindow);
+		setTimeout(revealMainWindow, 1200);
+	}
 
 	// Load the app
 	if (process.env['ELECTRON_RENDERER_URL']) {
@@ -926,6 +947,7 @@ function createWindow(): BrowserWindow {
 	});
 
 	mainWindow.on('show', () => {
+		notifyWindowHiddenState(false);
 		if (mainWindow && !mainWindow.isDestroyed() && mainWindow.getOpacity() < 0.99) {
 			void animateWindowTransition(mainWindow, {
 				fromOpacity: mainWindow.getOpacity(),
@@ -962,6 +984,15 @@ function createWindow(): BrowserWindow {
 	}
 
 	// Window closed handler
+	// Intercept close when Tray-Only mode is active
+	mainWindow.on('close', event => {
+		if (isTrayOnlyEnabled() && !isAppQuittingNow() && mainWindow && !mainWindow.isDestroyed()) {
+			event.preventDefault();
+			mainWindow.hide();
+			notifyWindowHiddenState(true);
+		}
+	});
+
 	mainWindow.on('closed', () => {
 		lastThumbarKey = null;
 		mainWindow = null;
@@ -1053,6 +1084,27 @@ if (!gotLock) {
 			// Register built-in GitHub Releases self-updater & Network Proxy IPC handlers
 			registerUpdaterHandlers();
 			registerNetworkProxyHandlers();
+			registerTrayHandlers();
+			initAppTray({
+				getMainWindow: () => mainWindow,
+				showWindow: () => {
+					if (!mainWindow || mainWindow.isDestroyed()) {
+						if (app.isReady()) createWindow();
+						return;
+					}
+					if (mainWindow.isMinimized()) mainWindow.restore();
+					mainWindow.setOpacity(1);
+					mainWindow.show();
+					mainWindow.focus();
+					notifyWindowHiddenState(false);
+				},
+				hideWindow: () => {
+					if (mainWindow && !mainWindow.isDestroyed()) {
+						mainWindow.hide();
+						notifyWindowHiddenState(true);
+					}
+				},
+			});
 
 			// Register media key shortcuts
 			registerMediaShortcuts();
@@ -1203,5 +1255,6 @@ if (!gotLock) {
 }
 
 app.on('window-all-closed', () => {
+	if (isWindowHiddenToTray()) return;
 	if (process.platform !== 'darwin') app.quit();
 });

@@ -704,4 +704,58 @@ contextBridge.exposeInMainWorld('unisono', {
 			password?: string;
 		}) => ipcRenderer.invoke('unisono:proxy:test', partial),
 	},
+
+	// System Tray & Tray-Only background mode API
+	tray: {
+		getConfig: async () => ipcRenderer.invoke('unisono:tray:getConfig'),
+		setConfig: async (partial: {
+			enabled?: boolean;
+			startInTray?: boolean;
+			openAtLogin?: boolean;
+		}) => ipcRenderer.invoke('unisono:tray:setConfig', partial),
+		hideToTray: async () => ipcRenderer.invoke('unisono:tray:hideToTray'),
+		quit: async () => ipcRenderer.invoke('unisono:tray:quit'),
+		updateState: (state: { title: string; artist: string; isPlaying: boolean }) => {
+			ipcRenderer.send('unisono:tray:updateState', state);
+		},
+		onCommand: (cb: (cmd: 'toggle-play' | 'next' | 'prev') => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, cmd: 'toggle-play' | 'next' | 'prev') =>
+				cb(cmd);
+			ipcRenderer.on('unisono:tray:command', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:tray:command', listener);
+			};
+		},
+		onHiddenChange: (cb: (hidden: boolean) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, hidden: boolean) => cb(hidden);
+			ipcRenderer.on('unisono:tray:hiddenChange', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:tray:hiddenChange', listener);
+			};
+		},
+		onConfigChanged: (
+			cb: (cfg: {
+				enabled: boolean;
+				startInTray: boolean;
+				openAtLogin: boolean;
+				hidden: boolean;
+				isPackaged: boolean;
+			}) => void
+		) => {
+			const listener = (
+				_event: Electron.IpcRendererEvent,
+				cfg: {
+					enabled: boolean;
+					startInTray: boolean;
+					openAtLogin: boolean;
+					hidden: boolean;
+					isPackaged: boolean;
+				}
+			) => cb(cfg);
+			ipcRenderer.on('unisono:tray:configChanged', listener);
+			return () => {
+				ipcRenderer.removeListener('unisono:tray:configChanged', listener);
+			};
+		},
+	},
 });

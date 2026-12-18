@@ -25,6 +25,7 @@ import { RemoteControlBridge } from './components/RemoteControlBridge';
 import { GameAutoRulesBridge } from './components/GameAutoRulesBridge';
 import { EdgeControlsBridge } from './components/EdgeControlsBridge';
 import { BpmBridge } from './components/BpmBridge';
+import { TrayBridge } from './components/TrayBridge';
 import { HotkeysHelpButton } from './components/HotkeysHelpButton';
 import { ProfileSwitcherButton } from './components/ProfileSwitcherButton';
 import { StartupSplash, playWindowExitAnimation } from './components/StartupSplash';
@@ -173,7 +174,7 @@ export default function App() {
 		};
 		const onFocus = (): void => {
 			setWinAnimState(prev => {
-				if (prev === 'minimizing') {
+				if (prev === 'minimizing' || prev === 'closing') {
 					if (restoreTimer) window.clearTimeout(restoreTimer);
 					restoreTimer = window.setTimeout(() => {
 						setWinAnimState(p => (p === 'entering' ? 'idle' : p));
@@ -259,6 +260,7 @@ export default function App() {
 			<GameAutoRulesBridge />
 			<EdgeControlsBridge />
 			<BpmBridge />
+			<TrayBridge />
 			<StartupSplash />
 			<div
 				data-win-anim={winAnimState}

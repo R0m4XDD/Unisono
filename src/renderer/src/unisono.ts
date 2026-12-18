@@ -460,6 +460,38 @@ interface UnisonoAPI {
 		setConfig: (partial: Partial<NetworkProxyConfig>) => Promise<NetworkProxyConfig>;
 		test: (partial?: Partial<NetworkProxyConfig>) => Promise<NetworkProxyTestResult>;
 	};
+	tray?: {
+		getConfig: () => Promise<TrayConfigState>;
+		setConfig: (partial: TrayConfigPatch) => Promise<TrayConfigState>;
+		hideToTray: () => Promise<{ ok: boolean }>;
+		quit: () => Promise<{ ok: boolean }>;
+		updateState: (state: TrayTrackState) => void;
+		onCommand: (cb: (cmd: TrayCommand) => void) => () => void;
+		onHiddenChange: (cb: (hidden: boolean) => void) => () => void;
+		onConfigChanged: (cb: (cfg: TrayConfigState) => void) => () => void;
+	};
+}
+
+export type TrayCommand = 'toggle-play' | 'next' | 'prev';
+
+export interface TrayConfigPatch {
+	enabled?: boolean;
+	startInTray?: boolean;
+	openAtLogin?: boolean;
+}
+
+export interface TrayConfigState {
+	enabled: boolean;
+	startInTray: boolean;
+	openAtLogin: boolean;
+	hidden: boolean;
+	isPackaged: boolean;
+}
+
+export interface TrayTrackState {
+	title: string;
+	artist: string;
+	isPlaying: boolean;
 }
 
 export type NetworkProxyProtocol = 'http' | 'socks5';
@@ -906,5 +938,38 @@ export const unisono = {
 		test: (partial?: Partial<NetworkProxyConfig>): Promise<NetworkProxyTestResult> =>
 			getAPI().proxy?.test(partial) ??
 			Promise.resolve({ ok: false, latencyMs: 0, error: 'Proxy API unavailable' }),
+	},
+
+	tray: {
+		getConfig: (): Promise<TrayConfigState> =>
+			getAPI().tray?.getConfig() ??
+			Promise.resolve({
+				enabled: false,
+				startInTray: false,
+				openAtLogin: false,
+				hidden: false,
+				isPackaged: true,
+			}),
+		setConfig: (partial: TrayConfigPatch): Promise<TrayConfigState> =>
+			getAPI().tray?.setConfig(partial) ??
+			Promise.resolve({
+				enabled: Boolean(partial.enabled),
+				startInTray: Boolean(partial.startInTray),
+				openAtLogin: Boolean(partial.openAtLogin),
+				hidden: false,
+				isPackaged: true,
+			}),
+		hideToTray: (): Promise<{ ok: boolean }> =>
+			getAPI().tray?.hideToTray() ?? Promise.resolve({ ok: false }),
+		quit: (): Promise<{ ok: boolean }> => getAPI().tray?.quit() ?? Promise.resolve({ ok: false }),
+		updateState: (state: TrayTrackState): void => {
+			getAPI().tray?.updateState(state);
+		},
+		onCommand: (cb: (cmd: TrayCommand) => void): (() => void) =>
+			getAPI().tray?.onCommand(cb) ?? (() => undefined),
+		onHiddenChange: (cb: (hidden: boolean) => void): (() => void) =>
+			getAPI().tray?.onHiddenChange(cb) ?? (() => undefined),
+		onConfigChanged: (cb: (cfg: TrayConfigState) => void): (() => void) =>
+			getAPI().tray?.onConfigChanged(cb) ?? (() => undefined),
 	},
 };

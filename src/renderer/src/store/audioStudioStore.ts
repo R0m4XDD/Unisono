@@ -259,6 +259,7 @@ interface AudioStudioStore extends PersistedStudioState {
 	sleepFinishTrack: boolean;
 	sleepRemainingSec: number;
 	ecoModeActive: boolean;
+	trayHiddenEcoActive: boolean;
 	activeGameName: string | null;
 
 	setVibePreset: (preset: VibePresetId) => void;
@@ -299,6 +300,7 @@ interface AudioStudioStore extends PersistedStudioState {
 	setGameEcoMode: (enabled: boolean) => void;
 	setManualEcoMode: (enabled: boolean) => void;
 	setRuntimeGameState: (activeGameName: string | null, ecoModeActive: boolean) => void;
+	setTrayHiddenEco: (active: boolean) => void;
 	setGameAutoDuck: (enabled: boolean) => void;
 	setGameDuckPercent: (pct: number) => void;
 	setCustomGameProcesses: (list: string[]) => void;
@@ -446,6 +448,7 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 	return {
 		...initial,
 		ecoModeActive: initial.manualEcoMode,
+		trayHiddenEcoActive: false,
 		activeGameName: null,
 		sleepMode: 'off',
 		sleepEndsAt: null,
@@ -717,13 +720,28 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 			set(s => ({
 				manualEcoMode,
 				ecoModeActive:
-					manualEcoMode || Boolean(s.gameRulesEnabled && s.activeGameName && s.gameEcoMode),
+					manualEcoMode ||
+					s.trayHiddenEcoActive ||
+					Boolean(s.gameRulesEnabled && s.activeGameName && s.gameEcoMode),
 			}));
 			persistStudio(extractPersisted());
 		},
 
 		setRuntimeGameState: (activeGameName, ecoModeActive) => {
-			set({ activeGameName, ecoModeActive });
+			set(s => ({
+				activeGameName,
+				ecoModeActive: ecoModeActive || s.manualEcoMode || s.trayHiddenEcoActive,
+			}));
+		},
+
+		setTrayHiddenEco: active => {
+			set(s => ({
+				trayHiddenEcoActive: active,
+				ecoModeActive:
+					s.manualEcoMode ||
+					active ||
+					Boolean(s.gameRulesEnabled && s.activeGameName && s.gameEcoMode),
+			}));
 		},
 
 		setGameAutoDuck: gameAutoDuck => {
