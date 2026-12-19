@@ -17,7 +17,7 @@ const GLOBAL_HOTKEYS: HotkeyRow[] = [
 	{ keys: ['Alt', '-'], label: 'Громкость −5%' },
 	{ keys: ['Alt', 'B'], label: 'Добавить / убрать из любимого' },
 	{ keys: ['Alt', 'M'], label: 'Открыть / закрыть мини-плеер' },
-	{ keys: ['Alt', 'Shift', 'E'], label: 'Включить / выключить Eco-режим (0% GPU)' },
+	{ keys: ['Alt', 'Shift', 'E'], label: 'Включить / выключить «Максимум производительности»' },
 	{ keys: ['Alt', 'Shift', 'D'], label: 'Приглушить звук до 15% (Push-to-Duck)' },
 	{ keys: ['Alt', 'Shift', 'O'], label: 'Показать игровой оверлей' },
 ];
@@ -27,7 +27,7 @@ const APP_HOTKEYS: HotkeyRow[] = [
 	{ keys: ['Ctrl', 'K'], label: 'Быстрый поиск и команды' },
 	{ keys: ['Ctrl', 'Z'], label: 'Отменить изменение очереди (Undo)' },
 	{ keys: ['Ctrl', 'Shift', 'Z'], label: 'Повторить изменение очереди (Redo)' },
-	{ keys: ['Ctrl', 'Shift', 'E'], label: 'Включить / выключить Eco-режим (0% GPU)' },
+	{ keys: ['Ctrl', 'Shift', 'E'], label: 'Включить / выключить «Максимум производительности»' },
 	{ keys: ['Esc'], label: 'Выйти из Focus Mode / закрыть окно' },
 ];
 

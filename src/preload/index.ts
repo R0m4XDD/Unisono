@@ -684,25 +684,32 @@ contextBridge.exposeInMainWorld('unisono', {
 		},
 	},
 
-	// User-configured Network Proxy (HTTP/HTTPS & SOCKS5, stored locally only)
+	// User-configured Network Proxy (HTTP/HTTPS, SOCKS5, DPI Bypass & Hybrid)
 	proxy: {
 		getConfig: async () => ipcRenderer.invoke('unisono:proxy:getConfig'),
-		setConfig: async (partial: {
-			enabled?: boolean;
-			protocol?: 'http' | 'socks5';
-			host?: string;
-			port?: number;
-			username?: string;
-			password?: string;
-		}) => ipcRenderer.invoke('unisono:proxy:setConfig', partial),
-		test: async (partial?: {
-			enabled?: boolean;
-			protocol?: 'http' | 'socks5';
-			host?: string;
-			port?: number;
-			username?: string;
-			password?: string;
-		}) => ipcRenderer.invoke('unisono:proxy:test', partial),
+		setConfig: async (partial: Record<string, unknown>) =>
+			ipcRenderer.invoke('unisono:proxy:setConfig', partial),
+		test: async (partial?: Record<string, unknown>) =>
+			ipcRenderer.invoke('unisono:proxy:test', partial),
+		getStatus: async () => ipcRenderer.invoke('unisono:proxy:getStatus'),
+		refreshRemote: async () => ipcRenderer.invoke('unisono:proxy:refreshRemote'),
+	},
+
+	// Max Performance / Gaming Mode (0 MB VRAM, RAM trim, CPU priority)
+	performance: {
+		getConfig: async () => ipcRenderer.invoke('unisono:performance:getConfig'),
+		setConfig: async (partial: Record<string, unknown>) =>
+			ipcRenderer.invoke('unisono:performance:setConfig', partial),
+		setRuntimeActive: async (active: boolean, reason?: 'manual' | 'game') =>
+			ipcRenderer.invoke('unisono:performance:setRuntimeActive', active, reason),
+		getMetrics: async () => ipcRenderer.invoke('unisono:performance:getMetrics'),
+		freeMemory: async () => ipcRenderer.invoke('unisono:performance:freeMemory'),
+		relaunch: async () => ipcRenderer.invoke('unisono:performance:relaunch'),
+		onConfigChange: (cb: (cfg: unknown) => void) => {
+			const handler = (_event: Electron.IpcRendererEvent, cfg: unknown) => cb(cfg);
+			ipcRenderer.on('unisono:performance:configChange', handler);
+			return () => ipcRenderer.removeListener('unisono:performance:configChange', handler);
+		},
 	},
 
 	// System Tray & Tray-Only background mode API

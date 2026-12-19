@@ -8,20 +8,48 @@ import path from 'path';
 import type { Duplex } from 'stream';
 import tls from 'tls';
 import { URL } from 'url';
+import {
+	openDpiBypassDuplex,
+	openDpiBypassRawSocket,
+	writeFragmentedTlsHello,
+	type DohProvider,
+} from './dpiBypass';
 
 export type NetworkProxyProtocol = 'http' | 'socks5';
+export type NetworkMode = 'direct' | 'dpi' | 'proxy' | 'hybrid';
+export type EffectiveNetworkRoute =
+	'direct' | 'dpi' | 'proxy' | 'remote-proxy' | 'hybrid-fallback-dpi';
 
 export interface NetworkProxyConfig {
+	mode: NetworkMode;
 	enabled: boolean;
 	protocol: NetworkProxyProtocol;
 	host: string;
 	port: number;
 	username: string;
 	password: string;
+	dpiDohProvider: DohProvider;
+	dpiChunkSize: number;
+	remoteConfigUrl: string;
+	remoteAuthToken: string;
+	hybridFallbackToDpi: boolean;
+}
+
+export interface NetworkRuntimeStatus {
+	mode: NetworkMode;
+	effectiveRoute: EffectiveNetworkRoute;
+	remoteLoaded: boolean;
+	remoteLabel?: string;
+	remoteEndpoint?: string;
+	remoteUpdatedAt?: number;
+	remoteError?: string;
+	fallbackActive: boolean;
+	fallbackReason?: string;
 }
 
 export interface NetworkProxyTestResult {
 	ok: boolean;
+	route?: EffectiveNetworkRoute;
 	ip?: string;
 	country?: string;
 	city?: string;
@@ -30,18 +58,44 @@ export interface NetworkProxyTestResult {
 	error?: string;
 }
 
+export interface ProxyTarget {
+	protocol: NetworkProxyProtocol;
+	host: string;
+	port: number;
+	username: string;
+	password: string;
+	label?: string;
+}
+
 const CONFIG_PATH = path.join(os.homedir(), '.unisono-proxy.json');
+const REMOTE_REFRESH_INTERVAL_MS = 30 * 60_000;
+const FALLBACK_COOLDOWN_MS = 60_000;
+export const DEFAULT_REMOTE_CONFIG_URL = 'https://unisono-net.kr200987474.workers.dev';
+export const DEFAULT_REMOTE_AUTH_TOKEN = 'unisono-secret-key';
 
 const DEFAULT_CONFIG: NetworkProxyConfig = {
-	enabled: false,
+	mode: 'hybrid',
+	enabled: true,
 	protocol: 'http',
 	host: '',
 	port: 8080,
 	username: '',
 	password: '',
+	dpiDohProvider: 'cloudflare',
+	dpiChunkSize: 2,
+	remoteConfigUrl: DEFAULT_REMOTE_CONFIG_URL,
+	remoteAuthToken: DEFAULT_REMOTE_AUTH_TOKEN,
+	hybridFallbackToDpi: true,
 };
 
 let currentConfig: NetworkProxyConfig = { ...DEFAULT_CONFIG };
+let remoteProxyTarget: ProxyTarget | null = null;
+let remoteUpdatedAt: number | undefined;
+let remoteError: string | undefined;
+let hybridFallbackUntil = 0;
+let hybridFallbackReason: string | undefined;
+let remoteRefreshTimer: NodeJS.Timeout | null = null;
+
 let bridgeServer: http.Server | null = null;
 let bridgePort = 0;
 const bridgeSockets = new Set<net.Socket>();
@@ -49,7 +103,15 @@ const changeListeners = new Set<() => void>();
 let globalFetchPatched = false;
 let nativeFetchRef: typeof globalThis.fetch | null = null;
 
-function sanitizeConfig(raw: Partial<NetworkProxyConfig> | null | undefined): NetworkProxyConfig {
+function isValidTarget(target: Pick<ProxyTarget, 'host' | 'port'> | null | undefined): boolean {
+	return Boolean(
+		target && target.host.trim().length > 0 && target.port >= 1 && target.port <= 65535
+	);
+}
+
+export function sanitizeConfig(
+	raw: Partial<NetworkProxyConfig> | null | undefined
+): NetworkProxyConfig {
 	const protocol: NetworkProxyProtocol = raw?.protocol === 'socks5' ? 'socks5' : 'http';
 	const host = typeof raw?.host === 'string' ? raw.host.trim() : '';
 	const parsedPort =
@@ -60,17 +122,212 @@ function sanitizeConfig(raw: Partial<NetworkProxyConfig> | null | undefined): Ne
 		Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 8080;
 	const username = typeof raw?.username === 'string' ? raw.username.trim() : '';
 	const password = typeof raw?.password === 'string' ? raw.password : '';
-	const enabled = Boolean(raw?.enabled) && host.length > 0 && port >= 1 && port <= 65535;
-	return { enabled, protocol, host, port, username, password };
+	const dpiDohProvider: DohProvider = raw?.dpiDohProvider === 'google' ? 'google' : 'cloudflare';
+	const rawChunk =
+		typeof raw?.dpiChunkSize === 'number'
+			? Math.trunc(raw.dpiChunkSize)
+			: Number.parseInt(String(raw?.dpiChunkSize ?? '2'), 10);
+	const dpiChunkSize = Number.isFinite(rawChunk) ? Math.max(1, Math.min(16, rawChunk)) : 2;
+	const remoteConfigUrl =
+		typeof raw?.remoteConfigUrl === 'string'
+			? raw.remoteConfigUrl.trim()
+			: DEFAULT_REMOTE_CONFIG_URL;
+	const remoteAuthToken =
+		typeof raw?.remoteAuthToken === 'string'
+			? raw.remoteAuthToken.trim()
+			: DEFAULT_REMOTE_AUTH_TOKEN;
+	const hybridFallbackToDpi =
+		typeof raw?.hybridFallbackToDpi === 'boolean' ? raw.hybridFallbackToDpi : true;
+
+	let mode: NetworkMode;
+	if (
+		raw?.mode === 'direct' ||
+		raw?.mode === 'dpi' ||
+		raw?.mode === 'proxy' ||
+		raw?.mode === 'hybrid'
+	) {
+		mode = raw.mode;
+	} else if (raw?.enabled === true) {
+		mode = 'proxy';
+	} else if (raw?.enabled === false) {
+		mode = 'direct';
+	} else {
+		mode = DEFAULT_CONFIG.mode;
+	}
+
+	if (mode === 'proxy' && !host) {
+		mode = 'direct';
+	}
+
+	const enabled = mode !== 'direct';
+	return {
+		mode,
+		enabled,
+		protocol,
+		host,
+		port,
+		username,
+		password,
+		dpiDohProvider,
+		dpiChunkSize,
+		remoteConfigUrl,
+		remoteAuthToken,
+		hybridFallbackToDpi,
+	};
 }
 
-function isValidTargetConfig(cfg: NetworkProxyConfig): boolean {
-	return cfg.host.trim().length > 0 && cfg.port >= 1 && cfg.port <= 65535;
+export function parseProxyUriString(rawInput: string): ProxyTarget | null {
+	const text = rawInput.trim();
+	if (!text) return null;
+	const match = text.match(
+		/^(?:(https?|socks5h?|socks):\/\/)?(?:([^\s:@/]+):([^\s@/]+)@)?([a-zA-Z0-9.-]+):(\d{1,5})$/i
+	);
+	if (!match) return null;
+	const [, rawProto, user, pass, host, portStr] = match;
+	const port = Number.parseInt(portStr, 10);
+	if (!host || !Number.isFinite(port) || port < 1 || port > 65535) return null;
+	const protocol: NetworkProxyProtocol =
+		rawProto && rawProto.toLowerCase().startsWith('socks') ? 'socks5' : 'http';
+	return {
+		protocol,
+		host: host.trim(),
+		port,
+		username: user ? decodeURIComponent(user) : '',
+		password: pass ? decodeURIComponent(pass) : '',
+	};
+}
+
+export function parseRemoteProxyPayload(raw: unknown): ProxyTarget | null {
+	if (typeof raw === 'string') {
+		return parseProxyUriString(raw);
+	}
+	if (!raw || typeof raw !== 'object') return null;
+
+	const rec = raw as Record<string, unknown>;
+	if (rec.enabled === false) return null;
+
+	const label =
+		typeof rec.note === 'string'
+			? rec.note.trim()
+			: typeof rec.label === 'string'
+				? rec.label.trim()
+				: undefined;
+
+	if (typeof rec.proxy === 'string') {
+		const parsed = parseProxyUriString(rec.proxy);
+		if (parsed) return { ...parsed, label };
+	}
+
+	if (typeof rec.url === 'string') {
+		const parsed = parseProxyUriString(rec.url);
+		if (parsed) return { ...parsed, label };
+	}
+
+	if (Array.isArray(rec.proxies)) {
+		for (const item of rec.proxies) {
+			const parsed = parseRemoteProxyPayload(item);
+			if (parsed) return { ...parsed, label: parsed.label ?? label };
+		}
+	}
+
+	if (typeof rec.host === 'string' && rec.host.trim()) {
+		const port =
+			typeof rec.port === 'number'
+				? Math.trunc(rec.port)
+				: Number.parseInt(String(rec.port ?? ''), 10);
+		if (Number.isFinite(port) && port >= 1 && port <= 65535) {
+			return {
+				protocol: rec.protocol === 'socks5' ? 'socks5' : 'http',
+				host: rec.host.trim(),
+				port,
+				username: typeof rec.username === 'string' ? rec.username.trim() : '',
+				password: typeof rec.password === 'string' ? rec.password : '',
+				label,
+			};
+		}
+	}
+
+	return null;
 }
 
 function isLocalHostname(hostname: string): boolean {
 	const h = hostname.toLowerCase();
 	return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+}
+
+function isFallbackCooldownActive(): boolean {
+	return Date.now() < hybridFallbackUntil;
+}
+
+function triggerHybridFallback(reason: string): void {
+	if (currentConfig.mode !== 'hybrid' || !currentConfig.hybridFallbackToDpi) return;
+	hybridFallbackUntil = Date.now() + FALLBACK_COOLDOWN_MS;
+	hybridFallbackReason = reason;
+	console.warn(`[NetworkProxy] Hybrid fallback to DPI bypass activated: ${reason}`);
+}
+
+function resolveHybridUpstreamTarget(cfg: NetworkProxyConfig): {
+	target: ProxyTarget | null;
+	source: 'remote-proxy' | 'proxy' | null;
+} {
+	if (isValidTarget(remoteProxyTarget)) {
+		return { target: remoteProxyTarget, source: 'remote-proxy' };
+	}
+	if (isValidTarget(cfg)) {
+		return {
+			target: {
+				protocol: cfg.protocol,
+				host: cfg.host,
+				port: cfg.port,
+				username: cfg.username,
+				password: cfg.password,
+			},
+			source: 'proxy',
+		};
+	}
+	return { target: null, source: null };
+}
+
+export function getEffectiveRoute(cfg: NetworkProxyConfig = currentConfig): EffectiveNetworkRoute {
+	if (cfg.mode === 'direct') return 'direct';
+	if (cfg.mode === 'dpi') return 'dpi';
+	if (cfg.mode === 'proxy') {
+		return isValidTarget(cfg) ? 'proxy' : 'direct';
+	}
+	// hybrid
+	const resolved = resolveHybridUpstreamTarget(cfg);
+	if (resolved.target && resolved.source && !isFallbackCooldownActive()) {
+		return resolved.source;
+	}
+	if (cfg.hybridFallbackToDpi) {
+		return 'hybrid-fallback-dpi';
+	}
+	return 'direct';
+}
+
+export function getNetworkRuntimeStatus(): NetworkRuntimeStatus {
+	const effectiveRoute = getEffectiveRoute(currentConfig);
+	const fallbackActive =
+		currentConfig.mode === 'hybrid' && effectiveRoute === 'hybrid-fallback-dpi';
+	return {
+		mode: currentConfig.mode,
+		effectiveRoute,
+		remoteLoaded: isValidTarget(remoteProxyTarget),
+		remoteLabel: remoteProxyTarget?.label,
+		remoteEndpoint: remoteProxyTarget
+			? `${remoteProxyTarget.protocol.toUpperCase()} ${remoteProxyTarget.host}:${remoteProxyTarget.port}`
+			: undefined,
+		remoteUpdatedAt,
+		remoteError,
+		fallbackActive,
+		fallbackReason: fallbackActive
+			? hybridFallbackReason ||
+				remoteError ||
+				(!currentConfig.remoteConfigUrl
+					? 'Удалённый конфиг не указан — работает локальный DPI-обход'
+					: 'Прокси недоступен — активен резервный DPI-обход')
+			: undefined,
+	};
 }
 
 function readExactBytes(socket: net.Socket, count: number, timeoutMs: number): Promise<Buffer> {
@@ -214,18 +471,18 @@ function connectTcp(host: string, port: number, timeoutMs: number): Promise<net.
 async function openHttpProxyTunnel(
 	targetHost: string,
 	targetPort: number,
-	cfg: NetworkProxyConfig,
+	target: ProxyTarget,
 	timeoutMs: number
 ): Promise<net.Socket> {
-	const socket = await connectTcp(cfg.host, cfg.port, timeoutMs);
+	const socket = await connectTcp(target.host, target.port, timeoutMs);
 	try {
 		const lines = [
 			`CONNECT ${targetHost}:${targetPort} HTTP/1.1`,
 			`Host: ${targetHost}:${targetPort}`,
 			'Proxy-Connection: keep-alive',
 		];
-		if (cfg.username || cfg.password) {
-			const token = Buffer.from(`${cfg.username}:${cfg.password}`).toString('base64');
+		if (target.username || target.password) {
+			const token = Buffer.from(`${target.username}:${target.password}`).toString('base64');
 			lines.push(`Proxy-Authorization: Basic ${token}`);
 		}
 		lines.push('', '');
@@ -251,12 +508,12 @@ async function openHttpProxyTunnel(
 async function openSocks5Tunnel(
 	targetHost: string,
 	targetPort: number,
-	cfg: NetworkProxyConfig,
+	target: ProxyTarget,
 	timeoutMs: number
 ): Promise<net.Socket> {
-	const socket = await connectTcp(cfg.host, cfg.port, timeoutMs);
+	const socket = await connectTcp(target.host, target.port, timeoutMs);
 	try {
-		const hasAuth = cfg.username.length > 0 || cfg.password.length > 0;
+		const hasAuth = target.username.length > 0 || target.password.length > 0;
 		const greeting = hasAuth
 			? Buffer.from([0x05, 0x02, 0x00, 0x02])
 			: Buffer.from([0x05, 0x01, 0x00]);
@@ -271,8 +528,8 @@ async function openSocks5Tunnel(
 			throw new Error('SOCKS5-прокси отклонил метод авторизации');
 		}
 		if (chosenMethod === 0x02) {
-			const userBuf = Buffer.from(cfg.username, 'utf8');
-			const passBuf = Buffer.from(cfg.password, 'utf8');
+			const userBuf = Buffer.from(target.username, 'utf8');
+			const passBuf = Buffer.from(target.password, 'utf8');
 			if (userBuf.length > 255 || passBuf.length > 255) {
 				throw new Error('Слишком длинный логин или пароль для SOCKS5');
 			}
@@ -291,7 +548,6 @@ async function openSocks5Tunnel(
 			throw new Error(`SOCKS5: неподдерживаемый метод авторизации (${chosenMethod})`);
 		}
 
-		// Build CONNECT request (ATYP=0x01 for IPv4, 0x03 for domain so DNS resolves on proxy)
 		const portBuf = Buffer.alloc(2);
 		portBuf.writeUInt16BE(targetPort, 0);
 
@@ -343,27 +599,161 @@ async function openSocks5Tunnel(
 	}
 }
 
+async function openProxyTargetSocket(
+	targetHost: string,
+	targetPort: number,
+	target: ProxyTarget,
+	timeoutMs: number
+): Promise<net.Socket> {
+	if (target.protocol === 'socks5') {
+		return openSocks5Tunnel(targetHost, targetPort, target, timeoutMs);
+	}
+	return openHttpProxyTunnel(targetHost, targetPort, target, timeoutMs);
+}
+
+interface OpenedUpstream {
+	socket: net.Socket;
+	fragmentTls: boolean;
+}
+
+async function openUpstreamRaw(
+	targetHost: string,
+	targetPort: number,
+	cfg: NetworkProxyConfig,
+	timeoutMs: number,
+	overrideRemote?: ProxyTarget | null
+): Promise<OpenedUpstream> {
+	if (cfg.mode === 'dpi') {
+		const socket = await openDpiBypassRawSocket(targetHost, targetPort, {
+			dohProvider: cfg.dpiDohProvider,
+			chunkSize: cfg.dpiChunkSize,
+			timeoutMs,
+		});
+		return { socket, fragmentTls: true };
+	}
+
+	if (cfg.mode === 'proxy') {
+		if (!isValidTarget(cfg)) {
+			return { socket: await connectTcp(targetHost, targetPort, timeoutMs), fragmentTls: false };
+		}
+		const socket = await openProxyTargetSocket(targetHost, targetPort, cfg, timeoutMs);
+		return { socket, fragmentTls: false };
+	}
+
+	if (cfg.mode === 'hybrid') {
+		const target =
+			overrideRemote !== undefined
+				? overrideRemote || (isValidTarget(cfg) ? cfg : null)
+				: resolveHybridUpstreamTarget(cfg).target;
+
+		const skipProxyBecauseFallback = overrideRemote === undefined && isFallbackCooldownActive();
+
+		if (target && !skipProxyBecauseFallback) {
+			try {
+				const socket = await openProxyTargetSocket(targetHost, targetPort, target, timeoutMs);
+				return { socket, fragmentTls: false };
+			} catch (err) {
+				if (cfg.hybridFallbackToDpi) {
+					const msg = err instanceof Error ? err.message : String(err);
+					if (overrideRemote === undefined) {
+						triggerHybridFallback(msg);
+					}
+					const socket = await openDpiBypassRawSocket(targetHost, targetPort, {
+						dohProvider: cfg.dpiDohProvider,
+						chunkSize: cfg.dpiChunkSize,
+						timeoutMs,
+					});
+					return { socket, fragmentTls: true };
+				}
+				throw err;
+			}
+		}
+
+		if (cfg.hybridFallbackToDpi) {
+			const socket = await openDpiBypassRawSocket(targetHost, targetPort, {
+				dohProvider: cfg.dpiDohProvider,
+				chunkSize: cfg.dpiChunkSize,
+				timeoutMs,
+			});
+			return { socket, fragmentTls: true };
+		}
+	}
+
+	return { socket: await connectTcp(targetHost, targetPort, timeoutMs), fragmentTls: false };
+}
+
+async function openUpstreamDuplexForTls(
+	targetHost: string,
+	targetPort: number,
+	cfg: NetworkProxyConfig,
+	timeoutMs: number,
+	overrideRemote?: ProxyTarget | null
+): Promise<Duplex> {
+	if (cfg.mode === 'dpi') {
+		return openDpiBypassDuplex(targetHost, targetPort, {
+			dohProvider: cfg.dpiDohProvider,
+			chunkSize: cfg.dpiChunkSize,
+			timeoutMs,
+		});
+	}
+
+	if (cfg.mode === 'hybrid') {
+		const target =
+			overrideRemote !== undefined
+				? overrideRemote || (isValidTarget(cfg) ? cfg : null)
+				: resolveHybridUpstreamTarget(cfg).target;
+		const skipProxyBecauseFallback = overrideRemote === undefined && isFallbackCooldownActive();
+
+		if (target && !skipProxyBecauseFallback) {
+			try {
+				return await openProxyTargetSocket(targetHost, targetPort, target, timeoutMs);
+			} catch (err) {
+				if (cfg.hybridFallbackToDpi) {
+					const msg = err instanceof Error ? err.message : String(err);
+					if (overrideRemote === undefined) {
+						triggerHybridFallback(msg);
+					}
+					return openDpiBypassDuplex(targetHost, targetPort, {
+						dohProvider: cfg.dpiDohProvider,
+						chunkSize: cfg.dpiChunkSize,
+						timeoutMs,
+					});
+				}
+				throw err;
+			}
+		}
+
+		if (cfg.hybridFallbackToDpi) {
+			return openDpiBypassDuplex(targetHost, targetPort, {
+				dohProvider: cfg.dpiDohProvider,
+				chunkSize: cfg.dpiChunkSize,
+				timeoutMs,
+			});
+		}
+	}
+
+	const opened = await openUpstreamRaw(targetHost, targetPort, cfg, timeoutMs, overrideRemote);
+	return opened.socket;
+}
+
 export async function openProxiedSocket(
 	targetHost: string,
 	targetPort: number,
 	cfg: NetworkProxyConfig = currentConfig,
 	timeoutMs = 12000
 ): Promise<net.Socket> {
-	if (!isValidTargetConfig(cfg)) {
-		return connectTcp(targetHost, targetPort, timeoutMs);
-	}
-	if (cfg.protocol === 'socks5') {
-		return openSocks5Tunnel(targetHost, targetPort, cfg, timeoutMs);
-	}
-	return openHttpProxyTunnel(targetHost, targetPort, cfg, timeoutMs);
+	const opened = await openUpstreamRaw(targetHost, targetPort, cfg, timeoutMs);
+	return opened.socket;
 }
 
 class ProxiedHttpAgent extends http.Agent {
 	private readonly cfgProvider: () => NetworkProxyConfig;
+	private readonly overrideRemote?: ProxyTarget | null;
 
-	constructor(cfgProvider: () => NetworkProxyConfig) {
+	constructor(cfgProvider: () => NetworkProxyConfig, overrideRemote?: ProxyTarget | null) {
 		super({ keepAlive: false });
 		this.cfgProvider = cfgProvider;
+		this.overrideRemote = overrideRemote;
 	}
 
 	override createConnection(
@@ -373,8 +763,8 @@ class ProxiedHttpAgent extends http.Agent {
 		const host = String(options.host || options.hostname || '');
 		const port = Number(options.port || 80);
 		const cfg = this.cfgProvider();
-		openProxiedSocket(host, port, cfg, 15000)
-			.then(socket => cb?.(null, socket))
+		openUpstreamRaw(host, port, cfg, 15000, this.overrideRemote)
+			.then(({ socket }) => cb?.(null, socket))
 			.catch(err =>
 				cb?.(err instanceof Error ? err : new Error(String(err)), undefined as unknown as Duplex)
 			);
@@ -384,10 +774,12 @@ class ProxiedHttpAgent extends http.Agent {
 
 class ProxiedHttpsAgent extends https.Agent {
 	private readonly cfgProvider: () => NetworkProxyConfig;
+	private readonly overrideRemote?: ProxyTarget | null;
 
-	constructor(cfgProvider: () => NetworkProxyConfig) {
+	constructor(cfgProvider: () => NetworkProxyConfig, overrideRemote?: ProxyTarget | null) {
 		super({ keepAlive: false });
 		this.cfgProvider = cfgProvider;
+		this.overrideRemote = overrideRemote;
 	}
 
 	override createConnection(
@@ -399,10 +791,10 @@ class ProxiedHttpsAgent extends https.Agent {
 		const servername =
 			typeof options.servername === 'string' && options.servername ? options.servername : host;
 		const cfg = this.cfgProvider();
-		openProxiedSocket(host, port, cfg, 15000)
-			.then(socket => {
+		openUpstreamDuplexForTls(host, port, cfg, 15000, this.overrideRemote)
+			.then(duplex => {
 				const tlsSocket = tls.connect({
-					socket,
+					socket: duplex,
 					servername: net.isIP(servername) ? undefined : servername,
 				});
 				cb?.(null, tlsSocket);
@@ -418,7 +810,7 @@ const activeHttpAgent = new ProxiedHttpAgent(() => currentConfig);
 const activeHttpsAgent = new ProxiedHttpsAgent(() => currentConfig);
 
 export function isNetworkProxyActive(): boolean {
-	return currentConfig.enabled && isValidTargetConfig(currentConfig);
+	return getEffectiveRoute(currentConfig) !== 'direct';
 }
 
 export function getUpstreamProxyAgent(isHttps: boolean): http.Agent | https.Agent | undefined {
@@ -445,6 +837,68 @@ function stopLocalBridge(): void {
 		bridgeServer = null;
 	}
 	bridgePort = 0;
+}
+
+function wireConnectTunnel(
+	netSock: net.Socket,
+	upstreamSocket: net.Socket,
+	head: Buffer,
+	fragmentTls: boolean,
+	chunkSize: number
+): void {
+	if (netSock.destroyed) {
+		upstreamSocket.destroy();
+		return;
+	}
+
+	netSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+	upstreamSocket.on('error', () => netSock.destroy());
+	netSock.on('error', () => upstreamSocket.destroy());
+	upstreamSocket.pipe(netSock);
+
+	if (!fragmentTls) {
+		if (head && head.length > 0) {
+			upstreamSocket.write(head);
+		}
+		netSock.pipe(upstreamSocket);
+		return;
+	}
+
+	if (head && head.length > 0) {
+		netSock.pause();
+		void writeFragmentedTlsHello(upstreamSocket, head, chunkSize)
+			.then(() => {
+				if (!netSock.destroyed && !upstreamSocket.destroyed) {
+					netSock.pipe(upstreamSocket);
+					netSock.resume();
+				}
+			})
+			.catch(() => {
+				netSock.destroy();
+				upstreamSocket.destroy();
+			});
+		return;
+	}
+
+	const onCloseBeforeHello = (): void => {
+		if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+	};
+	netSock.once('close', onCloseBeforeHello);
+	netSock.once('data', (firstChunk: Buffer) => {
+		netSock.removeListener('close', onCloseBeforeHello);
+		netSock.pause();
+		void writeFragmentedTlsHello(upstreamSocket, firstChunk, chunkSize)
+			.then(() => {
+				if (!netSock.destroyed && !upstreamSocket.destroyed) {
+					netSock.pipe(upstreamSocket);
+					netSock.resume();
+				}
+			})
+			.catch(() => {
+				netSock.destroy();
+				upstreamSocket.destroy();
+			});
+	});
 }
 
 async function ensureLocalBridge(): Promise<number> {
@@ -523,25 +977,11 @@ async function ensureLocalBridge(): Promise<number> {
 				return;
 			}
 
-			openProxiedSocket(targetHost, targetPort, currentConfig, 15000)
-				.then(upstreamSocket => {
+			openUpstreamRaw(targetHost, targetPort, currentConfig, 15000)
+				.then(({ socket: upstreamSocket, fragmentTls }) => {
 					bridgeSockets.add(upstreamSocket);
 					upstreamSocket.on('close', () => bridgeSockets.delete(upstreamSocket));
-
-					if (netSock.destroyed) {
-						upstreamSocket.destroy();
-						return;
-					}
-
-					netSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-					if (head && head.length > 0) {
-						upstreamSocket.write(head);
-					}
-					upstreamSocket.pipe(netSock);
-					netSock.pipe(upstreamSocket);
-
-					upstreamSocket.on('error', () => netSock.destroy());
-					netSock.on('error', () => upstreamSocket.destroy());
+					wireConnectTunnel(netSock, upstreamSocket, head, fragmentTls, currentConfig.dpiChunkSize);
 				})
 				.catch(() => {
 					if (!netSock.destroyed) {
@@ -580,11 +1020,9 @@ async function applyToElectronSession(): Promise<void> {
 				proxyRules: `http=127.0.0.1:${localPort};https=127.0.0.1:${localPort}`,
 				proxyBypassRules: 'localhost,127.0.0.1,<local>',
 			});
-			console.log(
-				`[NetworkProxy] Active (${currentConfig.protocol.toUpperCase()} ${currentConfig.host}:${currentConfig.port})`
-			);
+			console.log(`[NetworkProxy] Active route: ${getEffectiveRoute(currentConfig)}`);
 		} catch (err) {
-			console.error('[NetworkProxy] Failed to apply proxy to session:', err);
+			console.error('[NetworkProxy] Failed to apply network mode to session:', err);
 		}
 	} else {
 		stopLocalBridge();
@@ -594,6 +1032,138 @@ async function applyToElectronSession(): Promise<void> {
 		} catch (err) {
 			console.error('[NetworkProxy] Failed to reset session proxy:', err);
 		}
+	}
+}
+
+function fetchRawTextDirect(
+	targetUrl: string,
+	authToken: string,
+	useDpiAgent: boolean,
+	dpiCfg: NetworkProxyConfig,
+	timeoutMs = 8000
+): Promise<string> {
+	return new Promise((resolve, reject) => {
+		let parsed: URL;
+		try {
+			parsed = new URL(targetUrl);
+		} catch {
+			reject(new Error('Некорректный URL удалённого конфига'));
+			return;
+		}
+
+		const isHttps = parsed.protocol === 'https:';
+		if (!isHttps && parsed.protocol !== 'http:') {
+			reject(new Error('Поддерживаются только http:// и https:// ссылки'));
+			return;
+		}
+
+		const headers: Record<string, string> = {
+			Accept: 'application/json, text/plain, */*',
+			'User-Agent': 'Unisono-RemoteConfig/1.0',
+		};
+		if (authToken) {
+			headers['Authorization'] = `Bearer ${authToken}`;
+			headers['X-Unisono-Key'] = authToken;
+		}
+
+		const transport = isHttps ? https : http;
+		const agent =
+			useDpiAgent && isHttps
+				? new ProxiedHttpsAgent(() => ({ ...dpiCfg, mode: 'dpi' }))
+				: undefined;
+
+		const req = transport.request(
+			{
+				hostname: parsed.hostname,
+				port: parsed.port || (isHttps ? 443 : 80),
+				path: parsed.pathname + parsed.search,
+				method: 'GET',
+				headers,
+				agent,
+			},
+			res => {
+				const chunks: Buffer[] = [];
+				res.on('data', c => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+				res.on('end', () => {
+					const status = res.statusCode ?? 0;
+					const body = Buffer.concat(chunks).toString('utf8');
+					if (status < 200 || status >= 300) {
+						reject(new Error(`Удалённый конфиг вернул HTTP ${status}`));
+						return;
+					}
+					resolve(body);
+				});
+				res.on('error', reject);
+			}
+		);
+
+		const timer = setTimeout(() => {
+			req.destroy(new Error('Таймаут загрузки удалённого конфига'));
+		}, timeoutMs);
+
+		req.on('close', () => clearTimeout(timer));
+		req.on('error', reject);
+		req.end();
+	});
+}
+
+async function fetchRemoteTargetForConfig(cfg: NetworkProxyConfig): Promise<ProxyTarget | null> {
+	if (!cfg.remoteConfigUrl) return null;
+	let rawText: string;
+	try {
+		rawText = await fetchRawTextDirect(cfg.remoteConfigUrl, cfg.remoteAuthToken, false, cfg, 7000);
+	} catch {
+		// Retry fetching remote config through local DPI bypass in case the endpoint itself is DPI-throttled
+		rawText = await fetchRawTextDirect(cfg.remoteConfigUrl, cfg.remoteAuthToken, true, cfg, 8000);
+	}
+
+	const trimmed = rawText.trim();
+	if (!trimmed) return null;
+	try {
+		const parsedJson = JSON.parse(trimmed) as unknown;
+		return parseRemoteProxyPayload(parsedJson);
+	} catch {
+		return parseProxyUriString(trimmed);
+	}
+}
+
+export async function refreshRemoteProxyConfig(): Promise<NetworkRuntimeStatus> {
+	if (!currentConfig.remoteConfigUrl) {
+		remoteProxyTarget = null;
+		remoteError = undefined;
+		remoteUpdatedAt = undefined;
+		await applyToElectronSession();
+		return getNetworkRuntimeStatus();
+	}
+
+	try {
+		const target = await fetchRemoteTargetForConfig(currentConfig);
+		remoteProxyTarget = target;
+		remoteUpdatedAt = Date.now();
+		remoteError = target ? undefined : 'Конфиг загружен, но активный прокси не задан';
+		if (target) {
+			hybridFallbackUntil = 0;
+			hybridFallbackReason = undefined;
+		}
+	} catch (err) {
+		remoteProxyTarget = null;
+		remoteError = err instanceof Error ? err.message : 'Не удалось загрузить удалённый конфиг';
+	}
+
+	await applyToElectronSession();
+	return getNetworkRuntimeStatus();
+}
+
+function scheduleRemoteRefresh(): void {
+	if (remoteRefreshTimer) {
+		clearInterval(remoteRefreshTimer);
+		remoteRefreshTimer = null;
+	}
+	if (currentConfig.mode === 'hybrid' && currentConfig.remoteConfigUrl) {
+		remoteRefreshTimer = setInterval(() => {
+			void refreshRemoteProxyConfig();
+		}, REMOTE_REFRESH_INTERVAL_MS);
+		remoteRefreshTimer.unref?.();
 	}
 }
 
@@ -636,18 +1206,13 @@ export function installGlobalProxyFetch(): void {
 			return fallback(input, init);
 		}
 
-		try {
-			const rawUrl = extractUrlString(input);
-			const parsed = new URL(rawUrl);
-			if (isLocalHostname(parsed.hostname)) {
-				return fallback(input, init);
-			}
-			const target = input instanceof URL ? rawUrl : (input as string | Request);
-			return await electronNet.fetch(target, init);
-		} catch (err) {
-			// Re-throw network/abort errors directly so callers see real proxy status
-			throw err;
+		const rawUrl = extractUrlString(input);
+		const parsed = new URL(rawUrl);
+		if (isLocalHostname(parsed.hostname)) {
+			return fallback(input, init);
 		}
+		const target = input instanceof URL ? rawUrl : (input as string | Request);
+		return await electronNet.fetch(target, init);
 	}) as typeof globalThis.fetch;
 }
 
@@ -663,10 +1228,32 @@ export function getNetworkProxyConfig(): NetworkProxyConfig {
 export async function setNetworkProxyConfig(
 	partial: Partial<NetworkProxyConfig>
 ): Promise<NetworkProxyConfig> {
+	const prevUrl = currentConfig.remoteConfigUrl;
+	const prevToken = currentConfig.remoteAuthToken;
 	const next = sanitizeConfig({ ...currentConfig, ...partial });
 	currentConfig = next;
+	hybridFallbackUntil = 0;
+	hybridFallbackReason = undefined;
 	saveConfigToDisk(next);
-	await applyToElectronSession();
+
+	if (
+		next.mode === 'hybrid' &&
+		next.remoteConfigUrl &&
+		(next.remoteConfigUrl !== prevUrl ||
+			next.remoteAuthToken !== prevToken ||
+			!isValidTarget(remoteProxyTarget))
+	) {
+		await refreshRemoteProxyConfig();
+	} else {
+		if (!next.remoteConfigUrl) {
+			remoteProxyTarget = null;
+			remoteError = undefined;
+		}
+		await applyToElectronSession();
+	}
+
+	scheduleRemoteRefresh();
+
 	for (const listener of changeListeners) {
 		try {
 			listener();
@@ -677,14 +1264,16 @@ export async function setNetworkProxyConfig(
 	return { ...currentConfig };
 }
 
-function httpsGetJsonThroughProxy(
+function httpsGetJsonThroughConfig(
 	targetUrl: string,
 	cfg: NetworkProxyConfig,
-	timeoutMs: number
+	timeoutMs: number,
+	overrideRemote?: ProxyTarget | null
 ): Promise<Record<string, unknown>> {
 	return new Promise((resolve, reject) => {
 		const parsed = new URL(targetUrl);
-		const agent = new ProxiedHttpsAgent(() => cfg);
+		const agent =
+			cfg.mode === 'direct' ? undefined : new ProxiedHttpsAgent(() => cfg, overrideRemote);
 		const req = https.request(
 			{
 				hostname: parsed.hostname,
@@ -718,7 +1307,7 @@ function httpsGetJsonThroughProxy(
 		);
 
 		const timer = setTimeout(() => {
-			req.destroy(new Error('Таймаут проверки прокси (10 сек)'));
+			req.destroy(new Error('Таймаут проверки соединения (10 сек)'));
 		}, timeoutMs);
 
 		req.on('close', () => clearTimeout(timer));
@@ -727,15 +1316,53 @@ function httpsGetJsonThroughProxy(
 	});
 }
 
+async function probeIpInfo(
+	cfg: NetworkProxyConfig,
+	overrideRemote?: ProxyTarget | null
+): Promise<{
+	ip?: string;
+	country?: string;
+	city?: string;
+	isp?: string;
+}> {
+	try {
+		const data = await httpsGetJsonThroughConfig('https://ipwho.is/', cfg, 10000, overrideRemote);
+		const conn =
+			typeof data.connection === 'object' && data.connection !== null
+				? (data.connection as Record<string, unknown>)
+				: null;
+		return {
+			ip: typeof data.ip === 'string' ? data.ip : undefined,
+			country: typeof data.country === 'string' ? data.country : undefined,
+			city: typeof data.city === 'string' ? data.city : undefined,
+			isp: typeof conn?.isp === 'string' ? conn.isp : undefined,
+		};
+	} catch (firstErr) {
+		try {
+			const fallbackData = await httpsGetJsonThroughConfig(
+				'https://api.ipify.org?format=json',
+				cfg,
+				8000,
+				overrideRemote
+			);
+			return {
+				ip: typeof fallbackData.ip === 'string' ? fallbackData.ip : undefined,
+			};
+		} catch {
+			throw firstErr;
+		}
+	}
+}
+
 export async function testNetworkProxyConfig(
 	input?: Partial<NetworkProxyConfig>
 ): Promise<NetworkProxyTestResult> {
 	const candidate = sanitizeConfig({
 		...currentConfig,
 		...input,
-		enabled: true,
 	});
-	if (!isValidTargetConfig(candidate)) {
+
+	if (candidate.mode === 'proxy' && !isValidTarget(candidate)) {
 		return {
 			ok: false,
 			latencyMs: 0,
@@ -744,52 +1371,113 @@ export async function testNetworkProxyConfig(
 	}
 
 	const started = Date.now();
+
+	if (candidate.mode === 'hybrid') {
+		let fetchedRemote: ProxyTarget | null = null;
+		let remoteFetchErr: string | undefined;
+
+		if (candidate.remoteConfigUrl) {
+			try {
+				fetchedRemote = await fetchRemoteTargetForConfig(candidate);
+			} catch (err) {
+				remoteFetchErr = err instanceof Error ? err.message : String(err);
+			}
+		}
+
+		const primaryTarget = fetchedRemote || (isValidTarget(candidate) ? candidate : null);
+		if (primaryTarget) {
+			try {
+				const proxyOnlyCfg: NetworkProxyConfig = {
+					...candidate,
+					mode: 'proxy',
+					protocol: primaryTarget.protocol,
+					host: primaryTarget.host,
+					port: primaryTarget.port,
+					username: primaryTarget.username,
+					password: primaryTarget.password,
+				};
+				const info = await probeIpInfo(proxyOnlyCfg);
+				return {
+					ok: true,
+					route: fetchedRemote ? 'remote-proxy' : 'proxy',
+					...info,
+					latencyMs: Math.max(1, Date.now() - started),
+				};
+			} catch (proxyErr) {
+				if (!candidate.hybridFallbackToDpi) {
+					return {
+						ok: false,
+						latencyMs: Math.max(1, Date.now() - started),
+						error:
+							proxyErr instanceof Error ? proxyErr.message : 'Не удалось подключиться через прокси',
+					};
+				}
+				// Fall through to DPI fallback check
+			}
+		}
+
+		if (candidate.hybridFallbackToDpi) {
+			try {
+				const dpiCfg: NetworkProxyConfig = { ...candidate, mode: 'dpi' };
+				const info = await probeIpInfo(dpiCfg);
+				return {
+					ok: true,
+					route: 'hybrid-fallback-dpi',
+					...info,
+					latencyMs: Math.max(1, Date.now() - started),
+				};
+			} catch (dpiErr) {
+				return {
+					ok: false,
+					latencyMs: Math.max(1, Date.now() - started),
+					error:
+						dpiErr instanceof Error
+							? dpiErr.message
+							: remoteFetchErr || 'Ни прокси, ни резервный DPI-обход не ответили',
+				};
+			}
+		}
+
+		return {
+			ok: false,
+			latencyMs: Math.max(1, Date.now() - started),
+			error: remoteFetchErr || 'Укажите URL удалённого конфига или включите автооткат на DPI',
+		};
+	}
+
 	try {
-		const data = await httpsGetJsonThroughProxy('https://ipwho.is/', candidate, 10000);
-		const latencyMs = Math.max(1, Date.now() - started);
-		const conn =
-			typeof data.connection === 'object' && data.connection !== null
-				? (data.connection as Record<string, unknown>)
-				: null;
+		const info = await probeIpInfo(candidate);
 		return {
 			ok: true,
-			ip: typeof data.ip === 'string' ? data.ip : undefined,
-			country: typeof data.country === 'string' ? data.country : undefined,
-			city: typeof data.city === 'string' ? data.city : undefined,
-			isp: typeof conn?.isp === 'string' ? conn.isp : undefined,
-			latencyMs,
+			route: getEffectiveRoute(candidate),
+			...info,
+			latencyMs: Math.max(1, Date.now() - started),
 		};
-	} catch (firstErr) {
-		try {
-			const fallbackData = await httpsGetJsonThroughProxy(
-				'https://api.ipify.org?format=json',
-				candidate,
-				8000
-			);
-			const latencyMs = Math.max(1, Date.now() - started);
-			return {
-				ok: true,
-				ip: typeof fallbackData.ip === 'string' ? fallbackData.ip : undefined,
-				latencyMs,
-			};
-		} catch {
-			return {
-				ok: false,
-				latencyMs: Math.max(1, Date.now() - started),
-				error:
-					firstErr instanceof Error ? firstErr.message : 'Не удалось подключиться через прокси',
-			};
-		}
+	} catch (err) {
+		return {
+			ok: false,
+			latencyMs: Math.max(1, Date.now() - started),
+			error: err instanceof Error ? err.message : 'Не удалось проверить подключение',
+		};
 	}
 }
 
 export async function initNetworkProxy(): Promise<void> {
 	currentConfig = loadConfigFromDisk();
 	installGlobalProxyFetch();
-	await applyToElectronSession();
+	if (currentConfig.mode === 'hybrid' && currentConfig.remoteConfigUrl) {
+		await refreshRemoteProxyConfig();
+	} else {
+		await applyToElectronSession();
+	}
+	scheduleRemoteRefresh();
 }
 
 export function stopNetworkProxy(): void {
+	if (remoteRefreshTimer) {
+		clearInterval(remoteRefreshTimer);
+		remoteRefreshTimer = null;
+	}
 	stopLocalBridge();
 }
 
@@ -804,4 +1492,6 @@ export function registerNetworkProxyHandlers(): void {
 	ipcMain.handle('unisono:proxy:test', async (_event, partial?: Partial<NetworkProxyConfig>) => {
 		return testNetworkProxyConfig(partial);
 	});
+	ipcMain.handle('unisono:proxy:getStatus', async () => getNetworkRuntimeStatus());
+	ipcMain.handle('unisono:proxy:refreshRemote', async () => refreshRemoteProxyConfig());
 }

@@ -459,6 +459,20 @@ interface UnisonoAPI {
 		getConfig: () => Promise<NetworkProxyConfig>;
 		setConfig: (partial: Partial<NetworkProxyConfig>) => Promise<NetworkProxyConfig>;
 		test: (partial?: Partial<NetworkProxyConfig>) => Promise<NetworkProxyTestResult>;
+		getStatus: () => Promise<NetworkRuntimeStatus>;
+		refreshRemote: () => Promise<NetworkRuntimeStatus>;
+	};
+	performance?: {
+		getConfig: () => Promise<PerformanceConfigState>;
+		setConfig: (partial: Partial<PerformanceConfig>) => Promise<PerformanceConfigState>;
+		setRuntimeActive: (
+			active: boolean,
+			reason?: 'manual' | 'game'
+		) => Promise<PerformanceConfigState>;
+		getMetrics: () => Promise<PerformanceMetrics>;
+		freeMemory: () => Promise<PerformanceMetrics>;
+		relaunch: () => Promise<void>;
+		onConfigChange: (cb: (cfg: PerformanceConfigState) => void) => () => void;
 	};
 	tray?: {
 		getConfig: () => Promise<TrayConfigState>;
@@ -495,24 +509,73 @@ export interface TrayTrackState {
 }
 
 export type NetworkProxyProtocol = 'http' | 'socks5';
+export type NetworkMode = 'direct' | 'dpi' | 'proxy' | 'hybrid';
+export type DohProvider = 'cloudflare' | 'google';
+export type EffectiveNetworkRoute =
+	'direct' | 'dpi' | 'proxy' | 'remote-proxy' | 'hybrid-fallback-dpi';
 
 export interface NetworkProxyConfig {
+	mode: NetworkMode;
 	enabled: boolean;
 	protocol: NetworkProxyProtocol;
 	host: string;
 	port: number;
 	username: string;
 	password: string;
+	dpiDohProvider: DohProvider;
+	dpiChunkSize: number;
+	remoteConfigUrl: string;
+	remoteAuthToken: string;
+	hybridFallbackToDpi: boolean;
+}
+
+export interface NetworkRuntimeStatus {
+	mode: NetworkMode;
+	effectiveRoute: EffectiveNetworkRoute;
+	remoteLoaded: boolean;
+	remoteLabel?: string;
+	remoteEndpoint?: string;
+	remoteUpdatedAt?: number;
+	remoteError?: string;
+	fallbackActive: boolean;
+	fallbackReason?: string;
 }
 
 export interface NetworkProxyTestResult {
 	ok: boolean;
+	route?: EffectiveNetworkRoute;
 	ip?: string;
 	country?: string;
 	city?: string;
 	isp?: string;
 	latencyMs: number;
 	error?: string;
+}
+
+export interface PerformanceConfig {
+	enabled: boolean;
+	disableHardwareAcceleration: boolean;
+	hibernateUiInTray: boolean;
+	lowCpuPriority: boolean;
+	pauseDiscordRpc: boolean;
+	autoOnGame: boolean;
+	autoHideToTrayOnGame: boolean;
+}
+
+export interface PerformanceConfigState extends PerformanceConfig {
+	runtimeActive: boolean;
+	hwAccelDisabledInProcess: boolean;
+	restartRequired: boolean;
+}
+
+export interface PerformanceMetrics {
+	totalRamMb: number;
+	gpuRamMb: number;
+	rendererRamMb: number;
+	processCount: number;
+	cpuPriority: 'below_normal' | 'normal';
+	hwAccelDisabled: boolean;
+	runtimeActive: boolean;
 }
 
 export interface UpdaterConfigState {
@@ -918,26 +981,126 @@ export const unisono = {
 		getConfig: (): Promise<NetworkProxyConfig> =>
 			getAPI().proxy?.getConfig() ??
 			Promise.resolve({
+				mode: 'direct',
 				enabled: false,
 				protocol: 'http',
 				host: '',
 				port: 8080,
 				username: '',
 				password: '',
+				dpiDohProvider: 'cloudflare',
+				dpiChunkSize: 2,
+				remoteConfigUrl: '',
+				remoteAuthToken: '',
+				hybridFallbackToDpi: true,
 			}),
 		setConfig: (partial: Partial<NetworkProxyConfig>): Promise<NetworkProxyConfig> =>
 			getAPI().proxy?.setConfig(partial) ??
 			Promise.resolve({
-				enabled: false,
-				protocol: 'http',
-				host: '',
-				port: 8080,
-				username: '',
-				password: '',
+				mode: partial.mode ?? 'direct',
+				enabled: (partial.mode ?? 'direct') !== 'direct',
+				protocol: partial.protocol ?? 'http',
+				host: partial.host ?? '',
+				port: partial.port ?? 8080,
+				username: partial.username ?? '',
+				password: partial.password ?? '',
+				dpiDohProvider: partial.dpiDohProvider ?? 'cloudflare',
+				dpiChunkSize: partial.dpiChunkSize ?? 2,
+				remoteConfigUrl: partial.remoteConfigUrl ?? '',
+				remoteAuthToken: partial.remoteAuthToken ?? '',
+				hybridFallbackToDpi: partial.hybridFallbackToDpi ?? true,
 			}),
 		test: (partial?: Partial<NetworkProxyConfig>): Promise<NetworkProxyTestResult> =>
 			getAPI().proxy?.test(partial) ??
-			Promise.resolve({ ok: false, latencyMs: 0, error: 'Proxy API unavailable' }),
+			Promise.resolve({ ok: false, latencyMs: 0, error: 'Недоступно в браузере' }),
+		getStatus: (): Promise<NetworkRuntimeStatus> =>
+			getAPI().proxy?.getStatus?.() ??
+			Promise.resolve({
+				mode: 'direct',
+				effectiveRoute: 'direct',
+				remoteLoaded: false,
+				fallbackActive: false,
+			}),
+		refreshRemote: (): Promise<NetworkRuntimeStatus> =>
+			getAPI().proxy?.refreshRemote?.() ??
+			Promise.resolve({
+				mode: 'direct',
+				effectiveRoute: 'direct',
+				remoteLoaded: false,
+				fallbackActive: false,
+			}),
+	},
+	performance: {
+		getConfig: (): Promise<PerformanceConfigState> =>
+			getAPI().performance?.getConfig?.() ??
+			Promise.resolve({
+				enabled: false,
+				disableHardwareAcceleration: false,
+				hibernateUiInTray: true,
+				lowCpuPriority: true,
+				pauseDiscordRpc: true,
+				autoOnGame: true,
+				autoHideToTrayOnGame: false,
+				runtimeActive: false,
+				hwAccelDisabledInProcess: false,
+				restartRequired: false,
+			}),
+		setConfig: (partial: Partial<PerformanceConfig>): Promise<PerformanceConfigState> =>
+			getAPI().performance?.setConfig?.(partial) ??
+			Promise.resolve({
+				enabled: Boolean(partial.enabled),
+				disableHardwareAcceleration: Boolean(partial.disableHardwareAcceleration),
+				hibernateUiInTray: partial.hibernateUiInTray ?? true,
+				lowCpuPriority: partial.lowCpuPriority ?? true,
+				pauseDiscordRpc: partial.pauseDiscordRpc ?? true,
+				autoOnGame: partial.autoOnGame ?? true,
+				autoHideToTrayOnGame: Boolean(partial.autoHideToTrayOnGame),
+				runtimeActive: Boolean(partial.enabled),
+				hwAccelDisabledInProcess: false,
+				restartRequired: false,
+			}),
+		setRuntimeActive: (
+			active: boolean,
+			reason?: 'manual' | 'game'
+		): Promise<PerformanceConfigState> =>
+			getAPI().performance?.setRuntimeActive?.(active, reason) ??
+			Promise.resolve({
+				enabled: false,
+				disableHardwareAcceleration: false,
+				hibernateUiInTray: true,
+				lowCpuPriority: true,
+				pauseDiscordRpc: true,
+				autoOnGame: true,
+				autoHideToTrayOnGame: false,
+				runtimeActive: active,
+				hwAccelDisabledInProcess: false,
+				restartRequired: false,
+			}),
+		getMetrics: (): Promise<PerformanceMetrics> =>
+			getAPI().performance?.getMetrics?.() ??
+			Promise.resolve({
+				totalRamMb: 0,
+				gpuRamMb: 0,
+				rendererRamMb: 0,
+				processCount: 0,
+				cpuPriority: 'normal',
+				hwAccelDisabled: false,
+				runtimeActive: false,
+			}),
+		freeMemory: (): Promise<PerformanceMetrics> =>
+			getAPI().performance?.freeMemory?.() ??
+			Promise.resolve({
+				totalRamMb: 0,
+				gpuRamMb: 0,
+				rendererRamMb: 0,
+				processCount: 0,
+				cpuPriority: 'normal',
+				hwAccelDisabled: false,
+				runtimeActive: false,
+			}),
+		relaunch: (): Promise<void> => getAPI().performance?.relaunch?.() ?? Promise.resolve(),
+		onConfigChange: (cb: (cfg: PerformanceConfigState) => void): (() => void) =>
+			getAPI().performance?.onConfigChange?.(cb) ?? (() => undefined),
 	},
 
 	tray: {

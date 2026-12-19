@@ -51,8 +51,9 @@ export function TraySettingsCard(): React.ReactElement {
 						<span>Режим Tray-Only (сворачивать в трей при закрытии)</span>
 					</div>
 					<p className="text-xs text-foreground/70 mt-0.5">
-						Кнопка закрытия прячет окно в системный трей и автоматически включает Eco-режим (0%
-						GPU). Музыка продолжает играть, управление доступно из трея и медиаклавиш.
+						Кнопка закрытия прячет окно в системный трей и автоматически включает режим максимальной
+						производительности («Только звук»). Музыка продолжает играть, управление доступно из
+						трея и медиаклавиш.
 					</p>
 				</div>
 				<label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -76,7 +77,7 @@ export function TraySettingsCard(): React.ReactElement {
 					</div>
 					<p className="text-xs text-foreground/70 mt-0.5">
 						При открытии Unisono стартует тихо в системном трее без всплывающего окна и сразу
-						переходит в Eco-режим до первого клика по иконке.
+						переходит в режим максимальной производительности до первого клика по иконке.
 					</p>
 				</div>
 				<label className="relative inline-flex items-center cursor-pointer shrink-0">

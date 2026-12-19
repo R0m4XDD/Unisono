@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import usePlayerStore from '../store/playerStore';
-import { useAudioStudioStore } from '../store/audioStudioStore';
+import { usePerformanceStore } from '../store/performanceStore';
 import { unisono } from '../unisono';
 
 export function TrayBridge(): null {
@@ -9,7 +9,7 @@ export function TrayBridge(): null {
 	const togglePlay = usePlayerStore(s => s.togglePlay);
 	const nextTrack = usePlayerStore(s => s.nextTrack);
 	const prevTrack = usePlayerStore(s => s.prevTrack);
-	const setTrayHiddenEco = useAudioStudioStore(s => s.setTrayHiddenEco);
+	const setTrayHidden = usePerformanceStore(s => s.setTrayHidden);
 
 	useEffect(() => {
 		unisono.tray.updateState({
@@ -25,7 +25,7 @@ export function TrayBridge(): null {
 			.getConfig()
 			.then(cfg => {
 				if (mounted && cfg.hidden) {
-					setTrayHiddenEco(true);
+					setTrayHidden(true);
 				}
 			})
 			.catch(() => undefined);
@@ -36,15 +36,15 @@ export function TrayBridge(): null {
 			else if (cmd === 'prev') prevTrack();
 		});
 		const unsubHidden = unisono.tray.onHiddenChange(hidden => {
-			setTrayHiddenEco(hidden);
+			setTrayHidden(hidden);
 		});
 		return () => {
 			mounted = false;
 			unsubCmd();
 			unsubHidden();
-			setTrayHiddenEco(false);
+			setTrayHidden(false);
 		};
-	}, [togglePlay, nextTrack, prevTrack, setTrayHiddenEco]);
+	}, [togglePlay, nextTrack, prevTrack, setTrayHidden]);
 
 	return null;
 }

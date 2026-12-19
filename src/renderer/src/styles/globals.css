@@ -2957,21 +2957,6 @@ html[data-layout='studio'] .unisono-player-bar {
 	animation: unisono-pet-scratch-kf 0.24s ease-in-out infinite;
 }
 
-/* Eco Mode (0% GPU overhead while a game process is running) */
-html.unisono-eco-mode *,
-html.unisono-eco-mode *::before,
-html.unisono-eco-mode *::after {
-	animation-play-state: paused !important;
-	backdrop-filter: none !important;
-	-webkit-backdrop-filter: none !important;
-}
-
-html.unisono-eco-mode .unisono-live-wallpaper,
-html.unisono-eco-mode .unisono-ambient-bg,
-html.unisono-eco-mode canvas {
-	opacity: 0 !important;
-	pointer-events: none !important;
-}
 
 /* === Iconic Themes Signature Surfaces === */
 :root[data-skin='winamp-y2k'] .unisono-player-bar,
@@ -3013,4 +2998,22 @@ html.unisono-eco-mode canvas {
 :root[data-skin='oled-stealth'] body,
 :root[data-skin='oled-stealth'] .unisono-shell {
 	background: #000000 !important;
+}
+
+/* Max Performance / Gaming Mode: disable heavy compositor passes, blurs, shadows & animations */
+html.unisono-max-perf *,
+html.unisono-max-perf *::before,
+html.unisono-max-perf *::after {
+	animation-duration: 0.001ms !important;
+	animation-iteration-count: 1 !important;
+	transition-duration: 0.001ms !important;
+	backdrop-filter: none !important;
+	-webkit-backdrop-filter: none !important;
+	box-shadow: none !important;
+	text-shadow: none !important;
+}
+html.unisono-max-perf .unisono-live-wallpaper,
+html.unisono-max-perf .unisono-ambient-bg,
+html.unisono-max-perf canvas {
+	display: none !important;
 }

@@ -1,6 +1,11 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
+import {
+	isMaxPerformanceEnabled,
+	onPerformanceChanged,
+	setPerformanceConfig,
+} from './performanceService';
 
 export type TrayCommand = 'toggle-play' | 'next' | 'prev';
 
@@ -44,6 +49,7 @@ let getMainWindowRef: (() => BrowserWindow | null) | null = null;
 let showWindowRef: (() => void) | null = null;
 let hideWindowRef: (() => void) | null = null;
 let handlersRegistered = false;
+let perfTraySubscribed = false;
 
 export function normalizeTrayConfig(raw: unknown): PersistedTrayConfig {
 	if (!raw || typeof raw !== 'object') {
@@ -172,6 +178,10 @@ function sendToRenderer(channel: string, payload: unknown): void {
 
 function rebuildTrayMenu(): void {
 	if (!tray || tray.isDestroyed()) return;
+	if (!perfTraySubscribed) {
+		perfTraySubscribed = true;
+		onPerformanceChanged(() => rebuildTrayMenu());
+	}
 
 	tray.setToolTip(formatTrayTooltip(currentTrackState));
 
@@ -219,6 +229,14 @@ function rebuildTrayMenu(): void {
 			checked: startInTrayEnabled,
 			click: item => {
 				setTrayConfig({ startInTray: item.checked });
+			},
+		},
+		{
+			label: 'Максимум производительности (игры)',
+			type: 'checkbox',
+			checked: isMaxPerformanceEnabled(),
+			click: item => {
+				void setPerformanceConfig({ enabled: item.checked });
 			},
 		},
 		{ type: 'separator' },

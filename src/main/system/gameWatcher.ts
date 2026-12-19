@@ -36,6 +36,16 @@ export const DEFAULT_GAME_PROCESSES = [
 	'zenlesszonezero.exe',
 	'deadlock.exe',
 	'osu!.exe',
+	'ht-win64-shipping.exe',
+	'nte.exe',
+	'nte-win64-shipping.exe',
+	'nevernesstoeverness.exe',
+	'client-win64-shipping.exe',
+	'marvel-win64-shipping.exe',
+	'stalker2-win64-shipping.exe',
+	'monsterhunterwilds.exe',
+	'pathofexile.exe',
+	'pathofexilesteam.exe',
 ];
 
 let enabled = false;

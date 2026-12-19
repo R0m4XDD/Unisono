@@ -26,6 +26,8 @@ import { GameAutoRulesBridge } from './components/GameAutoRulesBridge';
 import { EdgeControlsBridge } from './components/EdgeControlsBridge';
 import { BpmBridge } from './components/BpmBridge';
 import { TrayBridge } from './components/TrayBridge';
+import { PerformanceBridge } from './components/PerformanceBridge';
+import { usePerformanceStore } from './store/performanceStore';
 import { HotkeysHelpButton } from './components/HotkeysHelpButton';
 import { ProfileSwitcherButton } from './components/ProfileSwitcherButton';
 import { StartupSplash, playWindowExitAnimation } from './components/StartupSplash';
@@ -48,6 +50,9 @@ export default function App() {
 	const togglePlay = usePlayerStore(state => state.togglePlay);
 	const nextTrack = usePlayerStore(state => state.nextTrack);
 	const prevTrack = usePlayerStore(state => state.prevTrack);
+	const maxPerfEffective = usePerformanceStore(state => state.maxPerfEffective);
+	const uiHibernated = usePerformanceStore(state => state.uiHibernated);
+	const pauseDiscordRpc = usePerformanceStore(state => state.config.pauseDiscordRpc);
 
 	useEffect(() => {
 		getWindowState()
@@ -245,13 +250,13 @@ export default function App() {
 
 	return (
 		<ThemeProvider>
-			<DynamicThemeEngine />
-			<DiscordRpcBridge />
+			{!maxPerfEffective && <DynamicThemeEngine />}
+			{!(maxPerfEffective && pauseDiscordRpc) && <DiscordRpcBridge />}
 			<SupabaseAutoSyncBridge />
 			<UnisonoConnectBridge />
 			<MediaSessionBridge />
-			<UpdateBanner />
-			<PetCursorBridge />
+			{!maxPerfEffective && <UpdateBanner />}
+			{!maxPerfEffective && <PetCursorBridge />}
 			<MiniPlayerBridge />
 			<GlobalShortcutsBridge />
 			<GameOverlayBridge />
@@ -259,15 +264,16 @@ export default function App() {
 			<RemoteControlBridge />
 			<GameAutoRulesBridge />
 			<EdgeControlsBridge />
-			<BpmBridge />
+			{!maxPerfEffective && <BpmBridge />}
 			<TrayBridge />
+			<PerformanceBridge />
 			<StartupSplash />
 			<div
 				data-win-anim={winAnimState}
 				className="unisono-shell h-screen w-screen overflow-hidden flex flex-col relative"
 			>
-				<LiveWallpaper />
-				<CompanionPet />
+				{!maxPerfEffective && <LiveWallpaper />}
+				{!maxPerfEffective && <CompanionPet />}
 
 				{/* Header with title bar controls */}
 				<header className="unisono-header h-10 shrink-0 bg-card/90 backdrop-blur-sm border-b border-border/50 [-webkit-app-region:drag] flex items-center justify-between pl-4">
@@ -316,7 +322,13 @@ export default function App() {
 				</header>
 
 				<div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-					<Router />
+					{uiHibernated ? (
+						<div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
+							Режим «Только звук» активен
+						</div>
+					) : (
+						<Router />
+					)}
 				</div>
 
 				<SearchPalette

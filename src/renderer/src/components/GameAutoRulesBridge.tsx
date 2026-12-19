@@ -1,62 +1,61 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAudioStudioStore } from '../store/audioStudioStore';
+import { usePerformanceStore } from '../store/performanceStore';
 import { playerEngine } from '../audio/PlayerEngine';
 import { unisono } from '../unisono';
 
 export function GameAutoRulesBridge(): null {
 	const gameRulesEnabled = useAudioStudioStore(s => s.gameRulesEnabled);
-	const gameEcoMode = useAudioStudioStore(s => s.gameEcoMode);
-	const manualEcoMode = useAudioStudioStore(s => s.manualEcoMode);
 	const gameAutoDuck = useAudioStudioStore(s => s.gameAutoDuck);
 	const gameDuckPercent = useAudioStudioStore(s => s.gameDuckPercent);
 	const customGameProcesses = useAudioStudioStore(s => s.customGameProcesses);
-	const setManualEcoMode = useAudioStudioStore(s => s.setManualEcoMode);
 	const setRuntimeGameState = useAudioStudioStore(s => s.setRuntimeGameState);
+	const perfAutoOnGame = usePerformanceStore(s => s.config.autoOnGame);
+	const setPerfActiveGame = usePerformanceStore(s => s.setActiveGame);
 
 	const [activeGame, setActiveGame] = useState<string | null>(null);
 	const [pushDucked, setPushDucked] = useState(false);
-	// Temporary override when user manually disables Eco via hotkey while an auto-detected game is still running
-	const [autoEcoSuppressedForGame, setAutoEcoSuppressedForGame] = useState<string | null>(null);
 
-	// Configure main-process game watcher whenever user rules change
+	// Configure main-process game watcher whenever user rules or auto-performance change
 	useEffect(() => {
+		const watcherNeeded = Boolean(gameRulesEnabled || perfAutoOnGame);
 		void unisono.gameWatcher
-			.configure(gameRulesEnabled, customGameProcesses)
-			.then(st => setActiveGame(st.activeGame))
+			.configure(watcherNeeded, customGameProcesses)
+			.then(st => {
+				setActiveGame(st.activeGame);
+				setPerfActiveGame(st.activeGame);
+			})
 			.catch(() => undefined);
 
 		const unsubStatus = unisono.gameWatcher.onStatus(st => {
 			setActiveGame(st.activeGame);
-			if (!st.activeGame) {
-				setAutoEcoSuppressedForGame(null);
-			}
+			setPerfActiveGame(st.activeGame);
 		});
 		return unsubStatus;
-	}, [gameRulesEnabled, customGameProcesses]);
+	}, [gameRulesEnabled, perfAutoOnGame, customGameProcesses, setPerfActiveGame]);
 
-	const toggleEcoByHotkey = useCallback(() => {
-		const st = useAudioStudioStore.getState();
-		const currentlyEco = st.ecoModeActive;
-		if (currentlyEco) {
-			if (st.manualEcoMode) {
-				setManualEcoMode(false);
+	const toggleMaxPerfByHotkey = useCallback(() => {
+		const perf = usePerformanceStore.getState();
+		if (perf.maxPerfEffective) {
+			if (perf.config.enabled) {
+				void perf.updateConfig({ enabled: false });
 			}
-			if (activeGame && st.gameRulesEnabled && st.gameEcoMode) {
-				setAutoEcoSuppressedForGame(activeGame);
+			if (activeGame && perf.config.autoOnGame) {
+				perf.setSuppressedAutoForGame(activeGame);
 			}
 			unisono.hud.show({
 				kind: 'mini',
-				label: 'Eco-режим выключен',
+				label: 'Максимум производительности выключен',
 			});
 		} else {
-			setAutoEcoSuppressedForGame(null);
-			setManualEcoMode(true);
+			perf.setSuppressedAutoForGame(null);
+			void perf.updateConfig({ enabled: true });
 			unisono.hud.show({
 				kind: 'mini',
-				label: 'Eco-режим включён (0% GPU)',
+				label: 'Максимум производительности включён',
 			});
 		}
-	}, [activeGame, setManualEcoMode]);
+	}, [activeGame]);
 
 	// Push-to-Duck global hotkey (Alt+Shift+D)
 	useEffect(() => {
@@ -73,30 +72,27 @@ export function GameAutoRulesBridge(): null {
 		});
 	}, []);
 
-	// Eco Mode global hotkey (Alt+Shift+E)
+	// Max Performance global hotkey (Alt+Shift+E)
 	useEffect(() => {
-		return unisono.gameWatcher.onEcoToggle(toggleEcoByHotkey);
-	}, [toggleEcoByHotkey]);
+		return unisono.gameWatcher.onEcoToggle(toggleMaxPerfByHotkey);
+	}, [toggleMaxPerfByHotkey]);
 
-	// Eco Mode in-app hotkey (Ctrl+Shift+E, layout-independent via e.code === 'KeyE')
+	// Max Performance in-app hotkey (Ctrl+Shift+E, layout-independent via e.code === 'KeyE')
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent): void => {
 			if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'KeyE') {
 				e.preventDefault();
-				toggleEcoByHotkey();
+				toggleMaxPerfByHotkey();
 			}
 		};
 		window.addEventListener('keydown', onKeyDown);
 		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [toggleEcoByHotkey]);
+	}, [toggleMaxPerfByHotkey]);
 
-	// Apply Eco GPU Mode (manual OR auto-detected game) & Auto-Ducking multiplier
+	// Apply Auto-Ducking multiplier & expose active game name
 	useEffect(() => {
 		const isGameActive = Boolean(gameRulesEnabled && activeGame);
-		const autoEcoAllowed = isGameActive && gameEcoMode && autoEcoSuppressedForGame !== activeGame;
-		const ecoActive = manualEcoMode || autoEcoAllowed;
-		document.documentElement.classList.toggle('unisono-eco-mode', ecoActive);
-		setRuntimeGameState(isGameActive ? activeGame : null, ecoActive);
+		setRuntimeGameState(isGameActive ? activeGame : null);
 
 		let duckMult = 1;
 		if (pushDucked) {
@@ -107,15 +103,11 @@ export function GameAutoRulesBridge(): null {
 		playerEngine.setDuckMultiplier(duckMult);
 
 		return () => {
-			document.documentElement.classList.remove('unisono-eco-mode');
 			playerEngine.setDuckMultiplier(1);
 		};
 	}, [
 		gameRulesEnabled,
 		activeGame,
-		gameEcoMode,
-		manualEcoMode,
-		autoEcoSuppressedForGame,
 		gameAutoDuck,
 		gameDuckPercent,
 		pushDucked,

@@ -111,8 +111,6 @@ interface PersistedStudioState extends DspStudioState {
 	gameOverlayDurationSec: number;
 	clipboardWatchEnabled: boolean;
 	gameRulesEnabled: boolean;
-	gameEcoMode: boolean;
-	manualEcoMode: boolean;
 	gameAutoDuck: boolean;
 	gameDuckPercent: number;
 	customGameProcesses: string[];
@@ -155,8 +153,6 @@ function loadInitialStudio(): PersistedStudioState {
 		gameOverlayDurationSec: 3,
 		clipboardWatchEnabled: true,
 		gameRulesEnabled: false,
-		gameEcoMode: true,
-		manualEcoMode: false,
 		gameAutoDuck: true,
 		gameDuckPercent: 30,
 		customGameProcesses: [],
@@ -226,8 +222,6 @@ function loadInitialStudio(): PersistedStudioState {
 					: 3,
 			clipboardWatchEnabled: parsed.clipboardWatchEnabled !== false,
 			gameRulesEnabled: Boolean(parsed.gameRulesEnabled),
-			gameEcoMode: parsed.gameEcoMode !== false,
-			manualEcoMode: Boolean(parsed.manualEcoMode),
 			gameAutoDuck: parsed.gameAutoDuck !== false,
 			gameDuckPercent:
 				typeof parsed.gameDuckPercent === 'number' && Number.isFinite(parsed.gameDuckPercent)
@@ -258,8 +252,6 @@ interface AudioStudioStore extends PersistedStudioState {
 	sleepEndsAt: number | null;
 	sleepFinishTrack: boolean;
 	sleepRemainingSec: number;
-	ecoModeActive: boolean;
-	trayHiddenEcoActive: boolean;
 	activeGameName: string | null;
 
 	setVibePreset: (preset: VibePresetId) => void;
@@ -297,10 +289,7 @@ interface AudioStudioStore extends PersistedStudioState {
 	setGameOverlayDurationSec: (sec: number) => void;
 	setClipboardWatchEnabled: (enabled: boolean) => void;
 	setGameRulesEnabled: (enabled: boolean) => void;
-	setGameEcoMode: (enabled: boolean) => void;
-	setManualEcoMode: (enabled: boolean) => void;
-	setRuntimeGameState: (activeGameName: string | null, ecoModeActive: boolean) => void;
-	setTrayHiddenEco: (active: boolean) => void;
+	setRuntimeGameState: (activeGameName: string | null) => void;
 	setGameAutoDuck: (enabled: boolean) => void;
 	setGameDuckPercent: (pct: number) => void;
 	setCustomGameProcesses: (list: string[]) => void;
@@ -364,8 +353,6 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 			gameOverlayDurationSec: s.gameOverlayDurationSec,
 			clipboardWatchEnabled: s.clipboardWatchEnabled,
 			gameRulesEnabled: s.gameRulesEnabled,
-			gameEcoMode: s.gameEcoMode,
-			manualEcoMode: s.manualEcoMode,
 			gameAutoDuck: s.gameAutoDuck,
 			gameDuckPercent: s.gameDuckPercent,
 			customGameProcesses: s.customGameProcesses,
@@ -447,8 +434,6 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 
 	return {
 		...initial,
-		ecoModeActive: initial.manualEcoMode,
-		trayHiddenEcoActive: false,
 		activeGameName: null,
 		sleepMode: 'off',
 		sleepEndsAt: null,
@@ -711,37 +696,8 @@ export const useAudioStudioStore = create<AudioStudioStore>((set, get) => {
 			persistStudio(extractPersisted());
 		},
 
-		setGameEcoMode: gameEcoMode => {
-			set({ gameEcoMode });
-			persistStudio(extractPersisted());
-		},
-
-		setManualEcoMode: manualEcoMode => {
-			set(s => ({
-				manualEcoMode,
-				ecoModeActive:
-					manualEcoMode ||
-					s.trayHiddenEcoActive ||
-					Boolean(s.gameRulesEnabled && s.activeGameName && s.gameEcoMode),
-			}));
-			persistStudio(extractPersisted());
-		},
-
-		setRuntimeGameState: (activeGameName, ecoModeActive) => {
-			set(s => ({
-				activeGameName,
-				ecoModeActive: ecoModeActive || s.manualEcoMode || s.trayHiddenEcoActive,
-			}));
-		},
-
-		setTrayHiddenEco: active => {
-			set(s => ({
-				trayHiddenEcoActive: active,
-				ecoModeActive:
-					s.manualEcoMode ||
-					active ||
-					Boolean(s.gameRulesEnabled && s.activeGameName && s.gameEcoMode),
-			}));
+		setRuntimeGameState: activeGameName => {
+			set({ activeGameName });
 		},
 
 		setGameAutoDuck: gameAutoDuck => {

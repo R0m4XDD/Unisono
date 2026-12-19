@@ -1,7 +1,7 @@
+import { usePerformanceStore } from '../store/performanceStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { playerEngine } from '@renderer/audio/PlayerEngine';
 import usePlayerStore from '@renderer/store/playerStore';
-import { useAudioStudioStore } from '@renderer/store/audioStudioStore';
 import { cn } from '@renderer/lib/utils';
 
 export type VisualizerMode = 'bars' | 'mirror' | 'peaks' | 'wave' | 'pulse' | 'particles' | 'off';
@@ -117,7 +117,7 @@ export function AudioVisualizer({
 	const [mode] = useVisualizerMode();
 	const isPlaying = usePlayerStore(s => s.isPlaying);
 	const trackId = usePlayerStore(s => s.currentTrack?.id);
-	const ecoModeActive = useAudioStudioStore(s => s.ecoModeActive);
+	const maxPerfEffective = usePerformanceStore(s => s.maxPerfEffective);
 	const canvasRef = useRef<HTMLCanvasElement | null>(null);
 	const smoothRef = useRef<Float32Array>(new Float32Array(64));
 	const tempRef = useRef<Float32Array>(new Float32Array(64));
@@ -138,7 +138,7 @@ export function AudioVisualizer({
 
 	useEffect(() => {
 		const canvas = canvasRef.current;
-		if (!canvas || mode === 'off' || ecoModeActive) return;
+		if (!canvas || mode === 'off' || maxPerfEffective) return;
 
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
@@ -633,9 +633,9 @@ export function AudioVisualizer({
 			ro.disconnect();
 			document.removeEventListener('visibilitychange', onVisibility);
 		};
-	}, [mode, isPlaying, variant, ecoModeActive]);
+	}, [mode, isPlaying, variant, maxPerfEffective]);
 
-	if (mode === 'off' || ecoModeActive) return null;
+	if (mode === 'off' || maxPerfEffective) return null;
 
 	return (
 		<canvas

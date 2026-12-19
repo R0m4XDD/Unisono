@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { useThemeStore, type LayoutOverride } from './themeStore';
 import { useEqStore, EQ_PRESETS } from './eqStore';
+import { usePerformanceStore } from './performanceStore';
 import { useAudioStudioStore, type VibePresetId, type AcousticSpaceId } from './audioStudioStore';
 import usePlayerStore from './playerStore';
 
@@ -57,7 +58,7 @@ export const BUILTIN_PROFILES: UnisonoProfile[] = [
 	{
 		id: 'builtin-gaming',
 		name: 'Игры',
-		description: 'Eco-режим (0% GPU), чистый звук без эффектов',
+		description: 'Максимум производительности, чистый звук без эффектов',
 		icon: 'gamepad',
 		isBuiltIn: true,
 		snapshot: {
@@ -235,7 +236,7 @@ export function captureCurrentProfileSnapshot(): UnisonoProfileSnapshot {
 			pitchSemitones: studio.pitchSemitones,
 			preservePitch: studio.preservePitch,
 		},
-		manualEcoMode: studio.manualEcoMode,
+		manualEcoMode: usePerformanceStore.getState().config.enabled,
 		volume: Math.round((player.isMuted ? 0 : player.volume) * 100) / 100,
 		volumeStepPercent: studio.volumeStepPercent,
 	};
@@ -263,7 +264,7 @@ export function applyProfileSnapshot(snapshot: UnisonoProfileSnapshot): void {
 	studio.setTempo(snapshot.dsp.tempo);
 	studio.setPitchSemitones(snapshot.dsp.pitchSemitones);
 	studio.setPreservePitch(snapshot.dsp.preservePitch);
-	studio.setManualEcoMode(snapshot.manualEcoMode);
+	void usePerformanceStore.getState().updateConfig({ enabled: snapshot.manualEcoMode });
 	if (typeof snapshot.volumeStepPercent === 'number') {
 		studio.setVolumeStepPercent(snapshot.volumeStepPercent);
 	}

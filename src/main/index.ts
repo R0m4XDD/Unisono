@@ -44,6 +44,12 @@ import {
 	notifyWindowHiddenState,
 	shouldStartHiddenInTray,
 } from './system/trayService';
+import {
+	applyEarlyPerformanceFlags,
+	initPerformanceService,
+	registerPerformanceHandlers,
+	stopPerformanceService,
+} from './system/performanceService';
 import { registerUpdaterHandlers } from './updater/AppUpdaterService';
 import {
 	initNetworkProxy,
@@ -53,6 +59,7 @@ import {
 
 // Enable Windows SMTC (System Media Transport Controls) for Wallpaper Engine & Windows media flyout
 app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+applyEarlyPerformanceFlags();
 
 let mainWindow: BrowserWindow | null = null;
 let miniWindow: BrowserWindow | null = null;
@@ -814,6 +821,7 @@ function cleanupAuxiliaryAndServices(): void {
 	}
 	try {
 		stopNetworkProxy();
+		stopPerformanceService();
 	} catch {
 		// ignore
 	}
@@ -1085,6 +1093,7 @@ if (!gotLock) {
 			registerUpdaterHandlers();
 			registerNetworkProxyHandlers();
 			registerTrayHandlers();
+			registerPerformanceHandlers();
 			initAppTray({
 				getMainWindow: () => mainWindow,
 				showWindow: () => {
@@ -1100,6 +1109,16 @@ if (!gotLock) {
 				},
 				hideWindow: () => {
 					if (mainWindow && !mainWindow.isDestroyed()) {
+						mainWindow.hide();
+						notifyWindowHiddenState(true);
+					}
+				},
+			});
+
+			initPerformanceService({
+				getMainWindow: () => mainWindow,
+				hideToTray: () => {
+					if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
 						mainWindow.hide();
 						notifyWindowHiddenState(true);
 					}

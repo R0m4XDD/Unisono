@@ -54,6 +54,7 @@ import { EqualizerPanel } from '../components/EqualizerPanel';
 import { BlacklistSettingsCard } from '../components/BlacklistSettingsCard';
 import { ProfilesSettingsCard } from '../components/ProfilesSettingsCard';
 import { TraySettingsCard } from '../components/TraySettingsCard';
+import { PerformanceSettingsCard } from '../components/PerformanceSettingsCard';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { unisono, type RemoteServerInfo, type AudioCacheStats } from '../unisono';
 import {
@@ -299,10 +300,6 @@ export function SettingsPage() {
 		clipboardWatchEnabled,
 		edgeControlsEnabled,
 		gameRulesEnabled,
-		gameEcoMode,
-		manualEcoMode,
-		ecoModeActive,
-		activeGameName,
 		gameAutoDuck,
 		gameDuckPercent,
 		customGameProcesses,
@@ -316,8 +313,6 @@ export function SettingsPage() {
 		setVolumeStepPercent,
 		setEdgeControlsEnabled,
 		setGameRulesEnabled,
-		setGameEcoMode,
-		setManualEcoMode,
 		setGameAutoDuck,
 		setGameDuckPercent,
 		setCustomGameProcesses,
@@ -1609,7 +1604,7 @@ export function SettingsPage() {
 					{/* === ПЛЕЕР: Профили настроек === */}
 					{showSection(
 						'playback',
-						'профили настроек пресеты игры ночь работа аудиофил eco тема эквалайзер громкость'
+						'профили настроек пресеты игры ночь работа аудиофил производительность eco тема эквалайзер громкость'
 					) && (
 						<div className={`${CARD_CLS} p-5`}>
 							<ProfilesSettingsCard />
@@ -1858,6 +1853,9 @@ export function SettingsPage() {
 							{/* Системный трей и режим Tray-Only */}
 							<TraySettingsCard />
 
+							{/* Максимум производительности (Игровой режим) */}
+							<PerformanceSettingsCard />
+
 							{/* Локальный офлайн-кэш «на лету» */}
 							<div className="p-3.5 rounded-xl bg-background/75 border border-border/70 space-y-3">
 								<div className="flex items-start justify-between gap-3">
@@ -2064,49 +2062,8 @@ export function SettingsPage() {
 								)}
 							</div>
 
-							{/* Авто-правила под игры (Eco-режим GPU + Auto-Ducking + Push-to-Duck) */}
+							{/* Авто-правила под игры (Auto-Ducking + Push-to-Duck + список процессов) */}
 							<div className="p-3.5 rounded-xl bg-background/75 border border-border/70 space-y-3">
-								{/* Ручной Eco-режим (мгновенно 0% GPU: отключает обои, визуализатор, блюр и анимации) */}
-								<div className="flex items-start justify-between gap-3 pb-3 border-b border-border/50">
-									<div>
-										<div className="flex items-center gap-2 flex-wrap">
-											<span className="text-sm font-medium text-foreground">
-												Eco-режим (0% GPU прямо сейчас)
-											</span>
-											<span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-card/85 border border-border/60 text-foreground/75">
-												Alt+Shift+E / Ctrl+Shift+E
-											</span>
-											<span
-												className={cn(
-													'text-[10px] font-medium px-2 py-0.5 rounded-full border',
-													ecoModeActive
-														? 'bg-green-500/15 text-green-400 border-green-500/30'
-														: 'bg-card/85 text-foreground/65 border-border/60'
-												)}
-											>
-												{ecoModeActive
-													? activeGameName
-														? `Активен (${activeGameName})`
-														: 'Активен вручную'
-													: 'Выключен'}
-											</span>
-										</div>
-										<p className="text-xs text-foreground/70 mt-0.5">
-											Мгновенно отключает живые обои, визуализатор, блюр и CSS-анимации для
-											максимального FPS в играх и минимальной нагрузки
-										</p>
-									</div>
-									<label className="relative inline-flex items-center cursor-pointer shrink-0">
-										<input
-											type="checkbox"
-											checked={manualEcoMode}
-											onChange={e => setManualEcoMode(e.target.checked)}
-											className="sr-only peer"
-										/>
-										<div className="w-10 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-accent rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent" />
-									</label>
-								</div>
-
 								<div className="flex items-start justify-between gap-3">
 									<div>
 										<div className="flex items-center gap-2">
@@ -2119,9 +2076,9 @@ export function SettingsPage() {
 											</span>
 										</div>
 										<p className="text-xs text-foreground/70 mt-0.5">
-											При запуске CS2, Dota 2, Valorant, GTA5 и др. автоматически включает Eco-режим
-											(0% GPU) и приглушает музыку; Alt+Shift+D мгновенно приглушает трек до 15% для
-											войса
+											При запуске CS2, Dota 2, Valorant, Neverness to Everness и др. автоматически
+											приглушает музыку и активирует режим «Максимум производительности»;
+											Alt+Shift+D мгновенно приглушает трек до 15% для войса
 										</p>
 									</div>
 									<label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -2138,15 +2095,6 @@ export function SettingsPage() {
 								{gameRulesEnabled && (
 									<div className="space-y-3 pt-1">
 										<div className="flex flex-wrap gap-4 text-xs text-foreground/85">
-											<label className="inline-flex items-center gap-2 cursor-pointer">
-												<input
-													type="checkbox"
-													checked={gameEcoMode}
-													onChange={e => setGameEcoMode(e.target.checked)}
-													className="rounded accent-[rgb(var(--accent))]"
-												/>
-												<span>Eco-режим (отключать блюр, обои и анимации)</span>
-											</label>
 											<label className="inline-flex items-center gap-2 cursor-pointer">
 												<input
 													type="checkbox"
@@ -2313,7 +2261,7 @@ export function SettingsPage() {
 					{/* === СЕТЬ И ПРОКСИ (HTTP / SOCKS5) === */}
 					{showSection(
 						'providers',
-						'сеть прокси proxy socks5 http https подключение ip порт логин пароль маршрут трафик'
+						'сеть прокси proxy socks5 http https подключение ip порт логин пароль маршрут трафик dpi doh обход блокировок гибрид удаленный конфиг tls'
 					) && (
 						<NetworkProxyCard
 							onProxyApplied={() => {

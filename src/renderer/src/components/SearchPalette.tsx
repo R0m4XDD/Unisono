@@ -3,6 +3,7 @@ import { Dialog, DialogContent } from './ui/Dialog';
 import usePlayerStore from '../store/playerStore';
 import { useSearchStore } from '../store/searchStore';
 import { useAudioStudioStore } from '../store/audioStudioStore';
+import { usePerformanceStore } from '../store/performanceStore';
 import { usePomodoroStore } from '../store/pomodoroStore';
 import { useThemeStore } from '../store/themeStore';
 import type { Track, TrackSource } from '../../../shared/types';
@@ -140,17 +141,21 @@ export function SearchPalette({ open, onOpenChange, inputRef, onSubmit }: Search
 			},
 			{
 				id: 'toggle-eco-mode',
-				label: 'Eco-режим: включить / выключить (0% GPU)',
+				label: 'Максимум производительности: включить / выключить',
 				hint: 'Alt+Shift+E',
-				keywords: 'eco эко режим gpu fps игры экономия отключить обои анимации',
+				keywords:
+					'производительность performance fps gpu vram ram игры eco эко экономия отключить обои анимации',
 				Icon: Moon,
 				run: () => {
-					const st = useAudioStudioStore.getState();
-					const next = !st.ecoModeActive;
-					st.setManualEcoMode(next);
+					const perf = usePerformanceStore.getState();
+					const next = !perf.maxPerfEffective;
+					perf.setSuppressedAutoForGame(next ? null : perf.activeGame);
+					void perf.updateConfig({ enabled: next });
 					unisono.hud.show({
 						kind: 'mini',
-						label: next ? 'Eco-режим включён (0% GPU)' : 'Eco-режим выключен',
+						label: next
+							? 'Максимум производительности включён'
+							: 'Максимум производительности выключен',
 					});
 				},
 			},

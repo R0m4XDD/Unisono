@@ -73,7 +73,7 @@ export function ProfilesSettingsCard(): React.ReactElement {
 					<div>
 						<h2 className="text-sm font-semibold text-foreground">Профили настроек</h2>
 						<p className="text-xs text-foreground/70">
-							Мгновенное переключение темы, эквалайзера, DSP, Eco-режима и громкости
+							Мгновенное переключение темы, эквалайзера, DSP, режима производительности и громкости
 						</p>
 					</div>
 				</div>
@@ -120,7 +120,7 @@ export function ProfilesSettingsCard(): React.ReactElement {
 									</p>
 									<p className="text-[10px] text-foreground/55 mt-1 font-mono">
 										{volumeLabel}
-										{profile.snapshot.manualEcoMode ? ' • Eco' : ''}
+										{profile.snapshot.manualEcoMode ? ' • Макс. произв.' : ''}
 										{profile.snapshot.eq.enabled ? ' • EQ' : ''}
 									</p>
 								</div>

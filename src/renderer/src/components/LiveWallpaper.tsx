@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import usePlayerStore from '../store/playerStore';
-import { useAudioStudioStore } from '../store/audioStudioStore';
+import { usePerformanceStore } from '../store/performanceStore';
 import {
 	useWallpaperStore,
 	isPixelWallpaperMode,
@@ -1171,7 +1171,7 @@ function PixelSceneCanvas({ mode }: { mode: PixelWallpaperMode }) {
 
 export function LiveWallpaper() {
 	const currentTrack = usePlayerStore(state => state.currentTrack);
-	const ecoModeActive = useAudioStudioStore(state => state.ecoModeActive);
+	const maxPerfEffective = usePerformanceStore(state => state.maxPerfEffective);
 	const {
 		mode,
 		customUrl,
@@ -1185,22 +1185,22 @@ export function LiveWallpaper() {
 	} = useWallpaperStore();
 
 	useEffect(() => {
-		const showWallpaper = mode !== 'off' && !ecoModeActive;
+		const showWallpaper = mode !== 'off' && !maxPerfEffective;
 		document.documentElement.setAttribute('data-wallpaper', showWallpaper ? 'on' : 'off');
 		document.documentElement.setAttribute(
 			'data-wallpaper-pixel',
 			showWallpaper && pixelated && blur === 0 ? 'on' : 'off'
 		);
 		return () => document.documentElement.setAttribute('data-wallpaper', 'off');
-	}, [mode, pixelated, blur, ecoModeActive]);
+	}, [mode, pixelated, blur, maxPerfEffective]);
 
 	useEffect(() => {
-		if (mode === 'custom-file' && !ecoModeActive) {
+		if (mode === 'custom-file' && !maxPerfEffective) {
 			void hydrateCustomFile();
 		}
-	}, [mode, ecoModeActive, hydrateCustomFile]);
+	}, [mode, maxPerfEffective, hydrateCustomFile]);
 
-	if (mode === 'off' || ecoModeActive) return null;
+	if (mode === 'off' || maxPerfEffective) return null;
 
 	const filterStr = `${blur > 0 ? `blur(${blur}px) ` : ''}brightness(${brightness})`;
 	const scaleStyle = blur > 0 ? 'scale(1.06)' : 'scale(1)';
