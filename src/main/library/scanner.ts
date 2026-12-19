@@ -14,6 +14,7 @@ import {
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { libraryCleanupConfig } from './libraryCleanupConfig';
 
 export interface DbTrack {
 	id: string;
@@ -123,9 +124,13 @@ export async function scanFolder(
 			onProgress({ folder: folderPath, processed, total: fileCount });
 		}
 
+		if (libraryCleanupConfig.isPathIgnored(filePath)) {
+			continue;
+		}
 		try {
 			const track = await parseTrack(filePath, now);
-			if (track) {
+			const minDur = libraryCleanupConfig.getMinDurationSec();
+			if (track && (minDur <= 0 || track.duration >= minDur)) {
 				upsertTrack(track);
 				result.tracksAdded++;
 			}
@@ -189,12 +194,14 @@ export async function syncFolderIncremental(folderPath: string): Promise<Increme
 	const now = new Date().toISOString();
 	for (const [normPath, filePath] of diskPathMap.entries()) {
 		if (existingNormPaths.has(normPath)) continue;
+		if (libraryCleanupConfig.isPathIgnored(filePath)) continue;
 		try {
 			const stat = fs.statSync(filePath);
 			// Skip zero-byte files that may still be copying
 			if (!stat.isFile() || stat.size === 0) continue;
 			const track = await parseTrack(filePath, now);
-			if (track) {
+			const minDur = libraryCleanupConfig.getMinDurationSec();
+			if (track && (minDur <= 0 || track.duration >= minDur)) {
 				upsertTrack(track);
 				result.added++;
 			}
@@ -483,6 +490,20 @@ async function parseTrack(filePath: string, addedAt: string): Promise<Track | nu
 function bufferToDataURL(buffer: Buffer | Uint8Array, mimeType: string): string {
 	const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
 	return `data:${mimeType};base64,${buf.toString('base64')}`;
+}
+
+export function purgeShortTracks(minDurationSec: number): { removed: number } {
+	const threshold = Math.max(0, Math.round(minDurationSec));
+	if (threshold <= 0) return { removed: 0 };
+	const tracks = getDbTracks().filter(t => Boolean(t.filePath && t.filePath.trim().length > 0));
+	let removed = 0;
+	for (const track of tracks) {
+		if ((track.duration || 0) < threshold) {
+			removeTrack(track.id);
+			removed++;
+		}
+	}
+	return { removed };
 }
 
 export function searchTracks(query: string): DbTrack[] {

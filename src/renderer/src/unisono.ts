@@ -284,7 +284,20 @@ interface UnisonoAPI {
 		) => Promise<{ ok: boolean; result?: Record<string, unknown>; error?: string }>;
 		getTracks: () => Promise<Track[]>;
 		searchTracks: (query: string) => Promise<Track[]>;
-		deleteTrack: (trackId: string) => Promise<{ ok: boolean; error?: string }>;
+		deleteTrack: (
+			trackId: string,
+			options?: { deleteFile?: boolean; ignorePath?: boolean }
+		) => Promise<{ ok: boolean; trashed?: boolean; error?: string }>;
+		deleteTracks?: (
+			trackIds: string[],
+			options?: { deleteFiles?: boolean; ignorePaths?: boolean }
+		) => Promise<LibraryBulkDeleteResult>;
+		getCleanupConfig?: () => Promise<LibraryCleanupConfig>;
+		setMinDuration?: (seconds: number) => Promise<LibraryCleanupConfig>;
+		purgeShortTracks?: (
+			minSeconds: number
+		) => Promise<{ ok: boolean; removed: number; config: LibraryCleanupConfig }>;
+		clearIgnored?: () => Promise<LibraryCleanupConfig>;
 		getWatchStatus?: () => Promise<WatchFoldersStatus>;
 		setWatchEnabled?: (enabled: boolean) => Promise<WatchFoldersStatus>;
 		syncAllFolders?: () => Promise<{ totalAdded: number; totalRemoved: number }>;
@@ -613,6 +626,18 @@ export interface UpdateProgressEvent {
 	error?: string;
 }
 
+export interface LibraryCleanupConfig {
+	minDurationSec: number;
+	ignoredCount: number;
+}
+
+export interface LibraryBulkDeleteResult {
+	ok: boolean;
+	deleted: number;
+	trashed: number;
+	failed: string[];
+}
+
 export interface AudioCacheStats {
 	enabled: boolean;
 	maxSizeMb: number;
@@ -765,7 +790,27 @@ export const unisono = {
 			getAPI().library.scanFolder(folderPath, _onProgress),
 		getTracks: () => getAPI().library.getTracks(),
 		searchTracks: (query: string) => getAPI().library.searchTracks(query),
-		deleteTrack: (trackId: string) => getAPI().library.deleteTrack(trackId),
+		deleteTrack: (trackId: string, options?: { deleteFile?: boolean; ignorePath?: boolean }) =>
+			getAPI().library.deleteTrack(trackId, options),
+		deleteTracks: (
+			trackIds: string[],
+			options?: { deleteFiles?: boolean; ignorePaths?: boolean }
+		): Promise<LibraryBulkDeleteResult> =>
+			getAPI().library.deleteTracks?.(trackIds, options) ??
+			Promise.resolve({ ok: false, deleted: 0, trashed: 0, failed: ['API unavailable'] }),
+		getCleanupConfig: (): Promise<LibraryCleanupConfig> =>
+			getAPI().library.getCleanupConfig?.() ??
+			Promise.resolve({ minDurationSec: 0, ignoredCount: 0 }),
+		setMinDuration: (seconds: number): Promise<LibraryCleanupConfig> =>
+			getAPI().library.setMinDuration?.(seconds) ??
+			Promise.resolve({ minDurationSec: seconds, ignoredCount: 0 }),
+		purgeShortTracks: (
+			minSeconds: number
+		): Promise<{ ok: boolean; removed: number; config: LibraryCleanupConfig }> =>
+			getAPI().library.purgeShortTracks?.(minSeconds) ??
+			Promise.resolve({ ok: false, removed: 0, config: { minDurationSec: 0, ignoredCount: 0 } }),
+		clearIgnored: (): Promise<LibraryCleanupConfig> =>
+			getAPI().library.clearIgnored?.() ?? Promise.resolve({ minDurationSec: 0, ignoredCount: 0 }),
 		getWatchStatus: (): Promise<WatchFoldersStatus> =>
 			getAPI().library.getWatchStatus?.() ??
 			Promise.resolve({ enabled: false, watchedFolders: [], lastEventAt: null }),

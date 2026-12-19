@@ -52,6 +52,17 @@ export function recordRecentTrack(track: Track): void {
 	}
 }
 
+export function removeRecentTrack(trackId: string): void {
+	if (!trackId) return;
+	try {
+		const next = getRecentTracks().filter(item => item.id !== trackId);
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+		window.dispatchEvent(new CustomEvent(EVENT_NAME));
+	} catch {
+		// Ignore
+	}
+}
+
 export function clearRecentTracks(): void {
 	try {
 		localStorage.removeItem(STORAGE_KEY);

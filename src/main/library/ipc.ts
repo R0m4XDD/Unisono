@@ -1,5 +1,5 @@
 import path from 'path';
-import { ipcMain, dialog, session, BrowserWindow } from 'electron';
+import { ipcMain, dialog, session, BrowserWindow, shell } from 'electron';
 import { translateAndRomanizeLyrics } from '../providers/LyricsTranslationService';
 import {
 	closeDb,
@@ -35,8 +35,10 @@ import {
 	getTrackByUrl,
 	dbTrackToTrack,
 	buildLocalMediaUrl,
+	purgeShortTracks,
 } from './scanner';
 import { folderWatcher } from './folderWatcher';
+import { libraryCleanupConfig } from './libraryCleanupConfig';
 import { UnifiedTrack, TrackSource, ProviderId } from '../../shared/types';
 import {
 	fetchLyrics,
@@ -189,15 +191,121 @@ export function registerLibraryHandlers(): void {
 		return null;
 	});
 
-	// Delete local track from library
-	ipcMain.handle('unisono:library:deleteTrack', async (_event, trackId: string) => {
-		try {
-			removeTrack(trackId);
-			return { ok: true };
-		} catch (error) {
-			console.error('Failed to delete local track:', error);
-			return { ok: false, error: error instanceof Error ? error.message : String(error) };
+	// Delete single or multiple local tracks (from library or to Windows Recycle Bin)
+	const deleteLocalTracksInternal = async (
+		trackIds: string[],
+		options?: { deleteFiles?: boolean; ignorePaths?: boolean }
+	): Promise<{ ok: boolean; deleted: number; trashed: number; failed: string[] }> => {
+		const uniqueIds = Array.from(
+			new Set(trackIds.filter(id => typeof id === 'string' && id.trim()))
+		);
+		if (uniqueIds.length === 0) {
+			return { ok: true, deleted: 0, trashed: 0, failed: [] };
 		}
+
+		const idSet = new Set(uniqueIds);
+		const allTracks = getAllTracks();
+		const targetTracks = allTracks.filter(t => idSet.has(t.id));
+		const byId = new Map(targetTracks.map(t => [t.id, t]));
+
+		const deleteFiles = Boolean(options?.deleteFiles);
+		const ignorePaths = options?.ignorePaths !== false;
+		const pathsToIgnore: string[] = [];
+		const failed: string[] = [];
+		let deleted = 0;
+		let trashed = 0;
+
+		for (const id of uniqueIds) {
+			const track = byId.get(id);
+			try {
+				if (deleteFiles && track?.filePath) {
+					const fsMod = await import('fs');
+					if (fsMod.existsSync(track.filePath)) {
+						try {
+							await shell.trashItem(track.filePath);
+							trashed++;
+						} catch (trashErr) {
+							console.warn('[Library] Failed to trash file:', track.filePath, trashErr);
+							failed.push(track.title || track.filePath);
+							continue;
+						}
+					}
+				} else if (ignorePaths && track?.filePath) {
+					pathsToIgnore.push(track.filePath);
+				}
+				removeTrack(id);
+				deleted++;
+			} catch (err) {
+				console.error('[Library] Failed to delete track:', id, err);
+				failed.push(track?.title || id);
+			}
+		}
+
+		if (pathsToIgnore.length > 0) {
+			libraryCleanupConfig.addIgnoredPaths(pathsToIgnore);
+		}
+
+		return { ok: failed.length === 0, deleted, trashed, failed };
+	};
+
+	ipcMain.handle(
+		'unisono:library:deleteTrack',
+		async (_event, trackId: string, options?: { deleteFile?: boolean; ignorePath?: boolean }) => {
+			try {
+				const res = await deleteLocalTracksInternal([trackId], {
+					deleteFiles: Boolean(options?.deleteFile),
+					ignorePaths: options?.ignorePath !== false,
+				});
+				return {
+					ok: res.ok,
+					trashed: res.trashed > 0,
+					error: res.failed.length > 0 ? `Не удалось удалить: ${res.failed.join(', ')}` : undefined,
+				};
+			} catch (error) {
+				console.error('Failed to delete local track:', error);
+				return { ok: false, error: error instanceof Error ? error.message : String(error) };
+			}
+		}
+	);
+
+	ipcMain.handle(
+		'unisono:library:deleteTracks',
+		async (
+			_event,
+			trackIds: string[],
+			options?: { deleteFiles?: boolean; ignorePaths?: boolean }
+		) => {
+			try {
+				return await deleteLocalTracksInternal(Array.isArray(trackIds) ? trackIds : [], options);
+			} catch (error) {
+				console.error('Failed to bulk delete local tracks:', error);
+				return {
+					ok: false,
+					deleted: 0,
+					trashed: 0,
+					failed: [error instanceof Error ? error.message : String(error)],
+				};
+			}
+		}
+	);
+
+	ipcMain.handle('unisono:library:getCleanupConfig', async () => {
+		return libraryCleanupConfig.getPublicConfig();
+	});
+
+	ipcMain.handle('unisono:library:setMinDuration', async (_event, seconds: number) => {
+		return libraryCleanupConfig.setMinDurationSec(Number(seconds) || 0);
+	});
+
+	ipcMain.handle('unisono:library:purgeShortTracks', async (_event, minSeconds: number) => {
+		const threshold = Math.max(1, Math.round(Number(minSeconds) || 0));
+		const config = libraryCleanupConfig.setMinDurationSec(threshold);
+		const res = purgeShortTracks(threshold);
+		return { ok: true, removed: res.removed, config };
+	});
+
+	ipcMain.handle('unisono:library:clearIgnored', async () => {
+		return libraryCleanupConfig.clearIgnoredPaths();
 	});
 
 	// Playlists IPC handlers

@@ -289,6 +289,44 @@ contextBridge.exposeInMainWorld('unisono', {
 		searchTracks: async (query: string): Promise<Track[]> => {
 			return ipcRenderer.invoke('unisono:library:searchTracks', query);
 		},
+
+		deleteTrack: async (
+			trackId: string,
+			options?: { deleteFile?: boolean; ignorePath?: boolean }
+		): Promise<{ ok: boolean; trashed?: boolean; error?: string }> => {
+			return ipcRenderer.invoke('unisono:library:deleteTrack', trackId, options);
+		},
+
+		deleteTracks: async (
+			trackIds: string[],
+			options?: { deleteFiles?: boolean; ignorePaths?: boolean }
+		): Promise<{ ok: boolean; deleted: number; trashed: number; failed: string[] }> => {
+			return ipcRenderer.invoke('unisono:library:deleteTracks', trackIds, options);
+		},
+
+		getCleanupConfig: async (): Promise<{ minDurationSec: number; ignoredCount: number }> => {
+			return ipcRenderer.invoke('unisono:library:getCleanupConfig');
+		},
+
+		setMinDuration: async (
+			seconds: number
+		): Promise<{ minDurationSec: number; ignoredCount: number }> => {
+			return ipcRenderer.invoke('unisono:library:setMinDuration', seconds);
+		},
+
+		purgeShortTracks: async (
+			minSeconds: number
+		): Promise<{
+			ok: boolean;
+			removed: number;
+			config: { minDurationSec: number; ignoredCount: number };
+		}> => {
+			return ipcRenderer.invoke('unisono:library:purgeShortTracks', minSeconds);
+		},
+
+		clearIgnored: async (): Promise<{ minDurationSec: number; ignoredCount: number }> => {
+			return ipcRenderer.invoke('unisono:library:clearIgnored');
+		},
 	},
 
 	// Providers API

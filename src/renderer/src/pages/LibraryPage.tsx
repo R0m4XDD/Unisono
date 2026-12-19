@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
 	Music,
 	FolderPlus,
@@ -10,10 +10,16 @@ import {
 	RefreshCw,
 	Eye,
 	EyeOff,
+	CheckSquare,
+	Square,
+	Filter,
+	RotateCcw,
+	X,
+	AlertTriangle,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import usePlayerStore, { Track } from '../store/playerStore';
-import { unisono, type WatchFoldersStatus } from '../unisono';
+import { unisono, type WatchFoldersStatus, type LibraryCleanupConfig } from '../unisono';
 import { Folder } from '../../../shared/types';
 
 type ViewMode = 'tracks' | 'albums' | 'artists';
@@ -24,6 +30,15 @@ interface AlbumView {
 	tracks: Track[];
 	coverArt?: string;
 }
+
+const MIN_DURATION_OPTIONS = [
+	{ sec: 0, label: 'Все' },
+	{ sec: 5, label: '≥ 5с' },
+	{ sec: 10, label: '≥ 10с' },
+	{ sec: 15, label: '≥ 15с' },
+	{ sec: 30, label: '≥ 30с' },
+	{ sec: 60, label: '≥ 60с' },
+];
 
 function formatDuration(seconds: number | undefined): string {
 	if (!seconds || isNaN(seconds)) return '--:--';
@@ -56,22 +71,52 @@ export function LibraryPage() {
 		watchedFolders: [],
 		lastEventAt: null,
 	});
+	const [cleanupConfig, setCleanupConfig] = useState<LibraryCleanupConfig>({
+		minDurationSec: 0,
+		ignoredCount: 0,
+	});
 	const [syncingAll, setSyncingAll] = useState(false);
 	const [watchNotice, setWatchNotice] = useState<string | null>(null);
+
+	// Поиск, массовое выделение и безопасное удаление
+	const [searchQuery, setSearchQuery] = useState('');
+	const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+	const [confirmBulkTrash, setConfirmBulkTrash] = useState(false);
+	const [confirmSingleTrashId, setConfirmSingleTrashId] = useState<string | null>(null);
+	const [cleanupBusy, setCleanupBusy] = useState(false);
+	const lastClickedIndexRef = useRef<number | null>(null);
+	const noticeTimerRef = useRef<number | undefined>(undefined);
 
 	const setQueue = usePlayerStore(s => s.setQueue);
 	const currentTrack = usePlayerStore(s => s.currentTrack);
 
+	const showNotice = useCallback((msg: string, ms = 4500) => {
+		setWatchNotice(msg);
+		if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+		noticeTimerRef.current = window.setTimeout(() => setWatchNotice(null), ms);
+	}, []);
+
 	const reloadLibrary = useCallback(async () => {
 		try {
-			const [foldersData, tracksData, statusData] = await Promise.all([
+			const [foldersData, tracksData, statusData, cleanupData] = await Promise.all([
 				unisono.library.getFolders(),
 				unisono.library.getTracks(),
 				unisono.library.getWatchStatus(),
+				unisono.library.getCleanupConfig(),
 			]);
+			const localTracks = tracksData.filter(isLocalTrack);
 			setFolders(foldersData);
-			setTracks(tracksData.filter(isLocalTrack));
+			setTracks(localTracks);
 			setWatchStatus(statusData);
+			setCleanupConfig(cleanupData);
+			const validIds = new Set(localTracks.map(t => t.id));
+			setSelectedIds(prev => {
+				const next = new Set<string>();
+				prev.forEach(id => {
+					if (validIds.has(id)) next.add(id);
+				});
+				return next;
+			});
 		} catch (e) {
 			console.error('Failed to load library:', e);
 		}
@@ -80,7 +125,6 @@ export function LibraryPage() {
 	// Load folders, tracks and subscribe to Watch Folders events
 	useEffect(() => {
 		void reloadLibrary();
-		let hideTimer: number | undefined;
 		const unsub = unisono.library.onUpdated(ev => {
 			void reloadLibrary();
 			const folderName = ev.folderPath.split(/[\\/]/).filter(Boolean).pop() || ev.folderPath;
@@ -88,16 +132,35 @@ export function LibraryPage() {
 			if (ev.added > 0) parts.push(`+${ev.added} новых`);
 			if (ev.removed > 0) parts.push(`−${ev.removed} удалено`);
 			if (parts.length > 0) {
-				setWatchNotice(`Папка «${folderName}»: ${parts.join(', ')}`);
-				if (hideTimer) window.clearTimeout(hideTimer);
-				hideTimer = window.setTimeout(() => setWatchNotice(null), 5000);
+				showNotice(`Папка «${folderName}»: ${parts.join(', ')}`, 5000);
 			}
 		});
 		return () => {
 			unsub();
-			if (hideTimer) window.clearTimeout(hideTimer);
+			if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
 		};
-	}, [reloadLibrary]);
+	}, [reloadLibrary, showNotice]);
+
+	const filteredTracks = useMemo(() => {
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return tracks;
+		return tracks.filter(t => {
+			const fp = (t as Track & { filePath?: string }).filePath || '';
+			return (
+				t.title.toLowerCase().includes(q) ||
+				t.artist.toLowerCase().includes(q) ||
+				(t.album || '').toLowerCase().includes(q) ||
+				fp.toLowerCase().includes(q)
+			);
+		});
+	}, [tracks, searchQuery]);
+
+	const shortThresholdForQuickSelect =
+		cleanupConfig.minDurationSec > 0 ? cleanupConfig.minDurationSec : 15;
+	const shortTracksCount = useMemo(
+		() => tracks.filter(t => (t.duration || 0) < shortThresholdForQuickSelect).length,
+		[tracks, shortThresholdForQuickSelect]
+	);
 
 	// Computed collections - only from local tracks
 	const albums: AlbumView[] = useMemo(() => {
@@ -169,11 +232,9 @@ export function LibraryPage() {
 				const parts: string[] = [];
 				if (res.totalAdded > 0) parts.push(`+${res.totalAdded} новых`);
 				if (res.totalRemoved > 0) parts.push(`−${res.totalRemoved} удалено`);
-				setWatchNotice(`Синхронизация завершена: ${parts.join(', ')}`);
-				window.setTimeout(() => setWatchNotice(null), 5000);
+				showNotice(`Синхронизация завершена: ${parts.join(', ')}`, 5000);
 			} else {
-				setWatchNotice('Новых файлов в отслеживаемых папках не найдено');
-				window.setTimeout(() => setWatchNotice(null), 3500);
+				showNotice('Новых файлов в отслеживаемых папках не найдено', 3500);
 			}
 		} catch (e) {
 			console.error('Failed to sync folders:', e);
@@ -185,10 +246,7 @@ export function LibraryPage() {
 	const handleRemoveFolder = async (folderPath: string) => {
 		const result = await unisono.library.removeFolder(folderPath);
 		if (result.ok) {
-			setFolders(prev => prev.filter(f => f.path !== folderPath));
-			const tracksData = await unisono.library.getTracks();
-			const localTracks = tracksData.filter(isLocalTrack);
-			setTracks(localTracks);
+			await reloadLibrary();
 		}
 	};
 
@@ -198,31 +256,202 @@ export function LibraryPage() {
 		try {
 			const result = await unisono.library.scanFolder(folderPath);
 			if (result.ok) {
-				const tracksData = await unisono.library.getTracks();
-				const localTracks = tracksData.filter(isLocalTrack);
-				setTracks(localTracks);
-				setScanStatus(null);
+				await reloadLibrary();
 			} else {
 				console.error('Scan failed:', result.error);
-				setScanStatus(null);
 			}
 		} catch (error) {
 			console.error('Scan error:', error);
+		} finally {
 			setScanStatus(null);
 		}
-
-		const data = await unisono.library.getFolders();
-		setFolders(data);
 	};
 
-	// Delete local track from library
-	const handleDeleteLocalTrack = async (trackId: string, e: React.MouseEvent) => {
+	const toggleSelectTrack = (trackId: string, index: number, e: React.MouseEvent) => {
 		e.stopPropagation();
+		setConfirmBulkTrash(false);
+		setSelectedIds(prev => {
+			const next = new Set(prev);
+			if (e.shiftKey && lastClickedIndexRef.current !== null) {
+				const from = Math.min(lastClickedIndexRef.current, index);
+				const to = Math.max(lastClickedIndexRef.current, index);
+				const shouldSelect = !prev.has(trackId);
+				for (let i = from; i <= to; i++) {
+					const item = filteredTracks[i];
+					if (!item) continue;
+					if (shouldSelect) next.add(item.id);
+					else next.delete(item.id);
+				}
+			} else {
+				if (next.has(trackId)) next.delete(trackId);
+				else next.add(trackId);
+			}
+			return next;
+		});
+		lastClickedIndexRef.current = index;
+	};
+
+	const allFilteredSelected =
+		filteredTracks.length > 0 && filteredTracks.every(t => selectedIds.has(t.id));
+
+	const handleToggleSelectAllFiltered = () => {
+		setConfirmBulkTrash(false);
+		if (allFilteredSelected) {
+			setSelectedIds(prev => {
+				const next = new Set(prev);
+				filteredTracks.forEach(t => next.delete(t.id));
+				return next;
+			});
+		} else {
+			setSelectedIds(prev => {
+				const next = new Set(prev);
+				filteredTracks.forEach(t => next.add(t.id));
+				return next;
+			});
+		}
+	};
+
+	const handleSelectShortTracks = () => {
+		setConfirmBulkTrash(false);
+		const ids = tracks.filter(t => (t.duration || 0) < shortThresholdForQuickSelect).map(t => t.id);
+		if (ids.length === 0) {
+			showNotice(`Треков короче ${shortThresholdForQuickSelect} сек не найдено`, 3000);
+			return;
+		}
+		setSelectedIds(new Set(ids));
+		showNotice(`Выбрано коротких треков (< ${shortThresholdForQuickSelect}с): ${ids.length}`, 3500);
+	};
+
+	const handleDeleteSingleTrack = async (
+		track: Track,
+		deleteFile: boolean,
+		e: React.MouseEvent
+	) => {
+		e.stopPropagation();
+		if (cleanupBusy) return;
+
+		if (deleteFile && confirmSingleTrashId !== track.id) {
+			setConfirmSingleTrashId(track.id);
+			return;
+		}
+
+		setCleanupBusy(true);
+		setConfirmSingleTrashId(null);
 		try {
-			await unisono.library.deleteTrack(trackId);
-			setTracks(prev => prev.filter(t => t.id !== trackId));
+			const res = await unisono.library.deleteTrack(track.id, {
+				deleteFile,
+				ignorePath: !deleteFile,
+			});
+			if (res.ok) {
+				setTracks(prev => prev.filter(t => t.id !== track.id));
+				window.dispatchEvent(new CustomEvent('unisono:library:mutated'));
+				setSelectedIds(prev => {
+					const next = new Set(prev);
+					next.delete(track.id);
+					return next;
+				});
+				const cfg = await unisono.library.getCleanupConfig();
+				setCleanupConfig(cfg);
+				showNotice(
+					deleteFile
+						? `Файл «${track.title}» отправлен в Корзину Windows`
+						: `«${track.title}» убран из медиатеки (автоскан его не вернёт)`
+				);
+			} else if (res.error) {
+				showNotice(res.error, 5000);
+			}
 		} catch (error) {
 			console.error('Failed to delete local track:', error);
+		} finally {
+			setCleanupBusy(false);
+		}
+	};
+
+	const handleBulkDelete = async (deleteFiles: boolean) => {
+		if (cleanupBusy || selectedIds.size === 0) return;
+		if (deleteFiles && !confirmBulkTrash) {
+			setConfirmBulkTrash(true);
+			return;
+		}
+
+		setCleanupBusy(true);
+		setConfirmBulkTrash(false);
+		const ids = [...selectedIds];
+		try {
+			const res = await unisono.library.deleteTracks(ids, {
+				deleteFiles,
+				ignorePaths: !deleteFiles,
+			});
+			await reloadLibrary();
+			setSelectedIds(new Set());
+			window.dispatchEvent(new CustomEvent('unisono:library:mutated'));
+			if (deleteFiles) {
+				showNotice(
+					res.failed.length > 0
+						? `Отправлено в Корзину: ${res.trashed}, ошибок: ${res.failed.length}`
+						: `Отправлено в Корзину Windows: ${res.trashed} файл.`,
+					5000
+				);
+			} else {
+				showNotice(`Убрано из медиатеки: ${res.deleted} трек. (добавлены в игнор-лист)`, 5000);
+			}
+		} catch (error) {
+			console.error('Failed to bulk delete tracks:', error);
+		} finally {
+			setCleanupBusy(false);
+		}
+	};
+
+	const handleSetMinDuration = async (sec: number) => {
+		if (cleanupBusy) return;
+		setCleanupBusy(true);
+		try {
+			const cfg = await unisono.library.setMinDuration(sec);
+			setCleanupConfig(cfg);
+			showNotice(
+				sec > 0
+					? `Фильтр сканирования: только треки от ${sec} сек`
+					: 'Фильтр длительности отключён (все файлы)',
+				3500
+			);
+		} catch (e) {
+			console.error('Failed to update min duration:', e);
+		} finally {
+			setCleanupBusy(false);
+		}
+	};
+
+	const handlePurgeShortTracks = async () => {
+		if (cleanupBusy) return;
+		setCleanupBusy(true);
+		try {
+			const res = await unisono.library.purgeShortTracks(shortThresholdForQuickSelect);
+			setCleanupConfig(res.config);
+			await reloadLibrary();
+			showNotice(
+				res.removed > 0
+					? `Удалено коротких треков (< ${shortThresholdForQuickSelect}с): ${res.removed}`
+					: `Коротких треков (< ${shortThresholdForQuickSelect}с) не найдено`,
+				4500
+			);
+		} catch (e) {
+			console.error('Failed to purge short tracks:', e);
+		} finally {
+			setCleanupBusy(false);
+		}
+	};
+
+	const handleClearIgnored = async () => {
+		if (cleanupBusy) return;
+		setCleanupBusy(true);
+		try {
+			const cfg = await unisono.library.clearIgnored();
+			setCleanupConfig(cfg);
+			showNotice('Список скрытых файлов очищен — нажми «Проверить сейчас», чтобы вернуть их', 5000);
+		} catch (e) {
+			console.error('Failed to clear ignored paths:', e);
+		} finally {
+			setCleanupBusy(false);
 		}
 	};
 
@@ -276,7 +505,7 @@ export function LibraryPage() {
 							</span>
 						</div>
 
-						<div className="flex items-center gap-1.5">
+						<div className="flex items-center gap-1.5 flex-wrap">
 							<button
 								type="button"
 								onClick={() => void handleToggleWatchFolders()}
@@ -296,6 +525,59 @@ export function LibraryPage() {
 								>
 									<RefreshCw size={13} className={syncingAll ? 'animate-spin' : undefined} />
 									<span>Проверить сейчас</span>
+								</button>
+							)}
+						</div>
+					</div>
+
+					{/* Фильтр коротких звуков и скрытые файлы */}
+					<div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-xl bg-muted/30 border border-border/60">
+						<div className="flex items-center gap-1.5 flex-wrap">
+							<Filter size={13} className="text-accent shrink-0" />
+							<span className="text-xs text-muted-foreground mr-1">Мин. длина при скане:</span>
+							{MIN_DURATION_OPTIONS.map(opt => (
+								<button
+									key={opt.sec}
+									type="button"
+									disabled={cleanupBusy}
+									onClick={() => void handleSetMinDuration(opt.sec)}
+									className={cn(
+										'px-2 py-0.5 rounded-md text-[11px] border transition-colors',
+										cleanupConfig.minDurationSec === opt.sec
+											? 'bg-accent/20 border-accent text-foreground font-semibold'
+											: 'bg-background/60 border-border/60 text-muted-foreground hover:text-foreground'
+									)}
+								>
+									{opt.label}
+								</button>
+							))}
+						</div>
+
+						<div className="flex items-center gap-1.5 flex-wrap">
+							{shortTracksCount > 0 && (
+								<button
+									type="button"
+									disabled={cleanupBusy}
+									onClick={() => void handlePurgeShortTracks()}
+									className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] border border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 transition-colors"
+									title={`Убрать из базы все треки короче ${shortThresholdForQuickSelect} сек и включить фильтр`}
+								>
+									<Trash size={12} />
+									<span>
+										Убрать короткие (&lt; {shortThresholdForQuickSelect}с: {shortTracksCount})
+									</span>
+								</button>
+							)}
+							{cleanupConfig.ignoredCount > 0 && (
+								<button
+									type="button"
+									disabled={cleanupBusy}
+									onClick={() => void handleClearIgnored()}
+									className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] border border-border/60 bg-background/60 text-muted-foreground hover:text-foreground hover:border-accent/50 transition-colors"
+									title="Очистить список скрытых файлов, чтобы их снова можно было добавить сканированием"
+								>
+									<RotateCcw size={12} />
+									<span>Вернуть скрытые ({cleanupConfig.ignoredCount})</span>
 								</button>
 							)}
 						</div>
@@ -327,6 +609,7 @@ export function LibraryPage() {
 										disabled={scanStatus?.running}
 										className="ml-auto p-1 rounded hover:bg-muted transition-colors"
 										aria-label={`Scan ${folder.path}`}
+										title="Пересканировать папку"
 									>
 										<Search size={14} className="text-muted-foreground" />
 									</button>
@@ -335,6 +618,7 @@ export function LibraryPage() {
 										disabled={scanStatus?.running}
 										className="p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-destructive"
 										aria-label={`Remove folder ${folder.path}`}
+										title="Убрать папку из медиатеки"
 									>
 										<Trash2 size={14} />
 									</button>
@@ -404,53 +688,255 @@ export function LibraryPage() {
 
 				{/* Content */}
 				{viewMode === 'tracks' && (
-					<div className="space-y-1">
-						{tracks.length > 0 ? (
-							tracks.map((track, index) => (
-								<div
-									key={track.id}
-									className="flex items-center gap-3 rounded-md p-3 hover:bg-muted/30 cursor-pointer"
-									onClick={() => handlePlayTrack(track, index, tracks)}
-								>
-									{track.artwork ? (
-										<img
-											src={track.artwork}
-											alt={track.title}
-											className="w-10 h-10 rounded-md object-cover"
+					<div className="space-y-2">
+						{tracks.length > 0 && (
+							<div className="space-y-2 mb-3">
+								{/* Поиск по локальным трекам и быстрый выбор */}
+								<div className="flex items-center gap-2 flex-wrap">
+									<div className="relative flex-1 min-w-[220px]">
+										<Search
+											size={14}
+											className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
 										/>
-									) : (
-										<div className="w-10 h-10 rounded-md bg-muted flex items-center justify-center">
-											<Music size={16} className="text-muted-foreground" />
-										</div>
-									)}
-									<div className="flex-1 min-w-0">
-										<p className="text-sm text-foreground truncate">{track.title}</p>
-										<p className="text-xs text-muted-foreground truncate">{track.artist}</p>
+										<input
+											type="text"
+											value={searchQuery}
+											onChange={e => setSearchQuery(e.target.value)}
+											placeholder="Фильтр по названию, артисту или пути файла..."
+											className="w-full pl-8 pr-8 py-1.5 rounded-lg bg-background/70 border border-border/70 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-accent"
+										/>
+										{searchQuery && (
+											<button
+												type="button"
+												onClick={() => setSearchQuery('')}
+												className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-muted-foreground hover:text-foreground"
+												aria-label="Очистить фильтр"
+											>
+												<X size={13} />
+											</button>
+										)}
 									</div>
-									{track.album && (
-										<p className="text-xs text-muted-foreground truncate max-w-[120px]">
-											{track.album}
-										</p>
-									)}
-									<div className="flex items-center gap-1 text-xs text-muted-foreground w-16 text-right">
-										<Clock size={12} />
-										<span>{formatDuration(track.duration)}</span>
-									</div>
+
 									<button
-										onClick={e => handleDeleteLocalTrack(track.id, e)}
-										className="p-1.5 rounded-full hover:bg-muted transition-colors text-muted-foreground hover:text-destructive opacity-0 hover:opacity-100"
-										aria-label={`Удалить ${track.title} из медиатеки`}
+										type="button"
+										onClick={handleToggleSelectAllFiltered}
+										className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs border border-border/60 bg-background/60 text-foreground/85 hover:text-foreground hover:border-accent/50 transition-colors"
+										title="Выбрать или снять все показанные треки (поддерживается Shift+клик)"
 									>
-										<Trash size={14} />
+										{allFilteredSelected ? (
+											<CheckSquare size={13} className="text-accent" />
+										) : (
+											<Square size={13} />
+										)}
+										<span>
+											{allFilteredSelected ? 'Снять всё' : `Выбрать всё (${filteredTracks.length})`}
+										</span>
 									</button>
+
+									{shortTracksCount > 0 && (
+										<button
+											type="button"
+											onClick={handleSelectShortTracks}
+											className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs border border-border/60 bg-background/60 text-foreground/85 hover:text-foreground hover:border-accent/50 transition-colors"
+											title={`Выделить треки короче ${shortThresholdForQuickSelect} сек`}
+										>
+											<Clock size={13} />
+											<span>Короткие (&lt; {shortThresholdForQuickSelect}с)</span>
+										</button>
+									)}
 								</div>
-							))
-						) : (
-							<div className="text-center py-12 text-muted-foreground">
-								<p>Нет треков в библиотеке</p>
-								<p className="text-sm mt-2">Добавьте папку с музыкой</p>
+
+								{/* Панель массовых действий */}
+								{selectedIds.size > 0 && (
+									<div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-xl bg-accent/15 border border-accent/40">
+										<div className="flex items-center gap-2 text-xs font-medium text-foreground">
+											<span>Выбрано: {selectedIds.size}</span>
+											<button
+												type="button"
+												onClick={() => {
+													setSelectedIds(new Set());
+													setConfirmBulkTrash(false);
+												}}
+												className="text-muted-foreground hover:text-foreground underline"
+											>
+												Снять
+											</button>
+										</div>
+
+										<div className="flex items-center gap-2 flex-wrap">
+											<button
+												type="button"
+												disabled={cleanupBusy}
+												onClick={() => void handleBulkDelete(false)}
+												className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-card/90 border border-border/80 text-foreground hover:border-accent/60 transition-colors disabled:opacity-50"
+												title="Удалить только из списка Unisono (файлы на диске останутся, автоскан их не вернёт)"
+											>
+												<Trash size={13} />
+												<span>Убрать из медиатеки</span>
+											</button>
+
+											{confirmBulkTrash ? (
+												<div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/50">
+													<AlertTriangle size={13} className="text-red-400" />
+													<span className="text-xs text-red-200">
+														Отправить {selectedIds.size} файл. в Корзину?
+													</span>
+													<button
+														type="button"
+														disabled={cleanupBusy}
+														onClick={() => void handleBulkDelete(true)}
+														className="px-2 py-0.5 rounded bg-red-500 text-white text-xs font-semibold hover:bg-red-600 transition-colors"
+													>
+														Да, в Корзину
+													</button>
+													<button
+														type="button"
+														onClick={() => setConfirmBulkTrash(false)}
+														className="px-1.5 py-0.5 rounded text-xs text-foreground/80 hover:text-foreground"
+													>
+														Отмена
+													</button>
+												</div>
+											) : (
+												<button
+													type="button"
+													disabled={cleanupBusy}
+													onClick={() => void handleBulkDelete(true)}
+													className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-red-500/15 border border-red-500/35 text-red-400 hover:bg-red-500/25 transition-colors disabled:opacity-50"
+													title="Переместить выбранные аудиофайлы в Корзину Windows"
+												>
+													<Trash2 size={13} />
+													<span>В Корзину Windows</span>
+												</button>
+											)}
+										</div>
+									</div>
+								)}
 							</div>
 						)}
+
+						<div className="space-y-1">
+							{filteredTracks.length > 0 ? (
+								filteredTracks.map((track, index) => {
+									const isSelected = selectedIds.has(track.id);
+									const isConfirmingTrash = confirmSingleTrashId === track.id;
+									return (
+										<div
+											key={track.id}
+											className={cn(
+												'group flex items-center gap-3 rounded-md p-2.5 cursor-pointer transition-colors border',
+												isSelected
+													? 'bg-accent/15 border-accent/35'
+													: 'border-transparent hover:bg-muted/30'
+											)}
+											onClick={() => handlePlayTrack(track, index, filteredTracks)}
+										>
+											<button
+												type="button"
+												onClick={e => toggleSelectTrack(track.id, index, e)}
+												className={cn(
+													'p-1 rounded transition-colors shrink-0',
+													isSelected
+														? 'text-accent'
+														: 'text-muted-foreground/60 hover:text-foreground'
+												)}
+												aria-label={`Выбрать ${track.title}`}
+												title="Выбрать трек (Shift+клик — диапазон)"
+											>
+												{isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
+											</button>
+
+											{track.artwork ? (
+												<img
+													src={track.artwork}
+													alt={track.title}
+													className="w-10 h-10 rounded-md object-cover shrink-0"
+												/>
+											) : (
+												<div className="w-10 h-10 rounded-md bg-muted flex items-center justify-center shrink-0">
+													<Music size={16} className="text-muted-foreground" />
+												</div>
+											)}
+											<div className="flex-1 min-w-0">
+												<p className="text-sm text-foreground truncate">{track.title}</p>
+												<p className="text-xs text-muted-foreground truncate">{track.artist}</p>
+											</div>
+											{track.album && (
+												<p className="text-xs text-muted-foreground truncate max-w-[120px] hidden sm:block">
+													{track.album}
+												</p>
+											)}
+											<div className="flex items-center gap-1 text-xs text-muted-foreground w-16 justify-end shrink-0">
+												<Clock size={12} />
+												<span>{formatDuration(track.duration)}</span>
+											</div>
+
+											<div
+												className={cn(
+													'flex items-center gap-1 shrink-0 transition-opacity',
+													isConfirmingTrash ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
+												)}
+												onClick={e => e.stopPropagation()}
+											>
+												<button
+													type="button"
+													disabled={cleanupBusy}
+													onClick={e => void handleDeleteSingleTrack(track, false, e)}
+													className="p-1.5 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+													aria-label={`Убрать ${track.title} из медиатеки`}
+													title="Убрать из медиатеки (файл останется на диске)"
+												>
+													<Trash size={14} />
+												</button>
+
+												{isConfirmingTrash ? (
+													<div className="inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-lg bg-red-500/20 border border-red-500/50">
+														<button
+															type="button"
+															disabled={cleanupBusy}
+															onClick={e => void handleDeleteSingleTrack(track, true, e)}
+															className="text-[11px] font-semibold text-red-300 hover:text-white px-1"
+														>
+															В Корзину?
+														</button>
+														<button
+															type="button"
+															onClick={() => setConfirmSingleTrashId(null)}
+															className="p-0.5 text-muted-foreground hover:text-foreground"
+															aria-label="Отмена"
+														>
+															<X size={12} />
+														</button>
+													</div>
+												) : (
+													<button
+														type="button"
+														disabled={cleanupBusy}
+														onClick={e => void handleDeleteSingleTrack(track, true, e)}
+														className="p-1.5 rounded-lg hover:bg-red-500/15 transition-colors text-muted-foreground hover:text-red-400"
+														aria-label={`Отправить ${track.title} в Корзину Windows`}
+														title="Отправить файл в Корзину Windows"
+													>
+														<Trash2 size={14} />
+													</button>
+												)}
+											</div>
+										</div>
+									);
+								})
+							) : (
+								<div className="text-center py-12 text-muted-foreground">
+									{tracks.length > 0 ? (
+										<p>Ничего не найдено по запросу «{searchQuery}»</p>
+									) : (
+										<>
+											<p>Нет треков в библиотеке</p>
+											<p className="text-sm mt-2">Добавьте папку с музыкой</p>
+										</>
+									)}
+								</div>
+							)}
+						</div>
 					</div>
 				)}
 

@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 
+vi.mock('electron', () => ({
+	app: { getPath: vi.fn(() => '.') },
+}));
+
 vi.mock('../db', () => ({
 	addFolder: vi.fn(),
 	upsertTrack: vi.fn(),
