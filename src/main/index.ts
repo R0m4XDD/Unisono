@@ -8,6 +8,7 @@ import {
 	globalShortcut,
 	clipboard,
 	nativeImage,
+	protocol,
 } from 'electron';
 import path from 'path';
 import os from 'os';
@@ -56,6 +57,21 @@ import {
 	registerNetworkProxyHandlers,
 	stopNetworkProxy,
 } from './network/NetworkProxyService';
+
+// Register custom local media scheme with streaming + Web Audio CORS privileges before app is ready
+protocol.registerSchemesAsPrivileged([
+	{
+		scheme: 'unisono-media',
+		privileges: {
+			standard: true,
+			secure: true,
+			supportFetchAPI: true,
+			stream: true,
+			bypassCSP: true,
+			corsEnabled: true,
+		},
+	},
+]);
 
 // Enable Windows SMTC (System Media Transport Controls) for Wallpaper Engine & Windows media flyout
 app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');

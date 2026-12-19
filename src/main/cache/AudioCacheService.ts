@@ -10,6 +10,7 @@ import { getUpstreamProxyAgent } from '../network/NetworkProxyService';
 export interface AudioCacheConfig {
 	enabled: boolean;
 	maxSizeMb: number;
+	streamingEnabled: boolean;
 }
 
 export interface AudioCacheEntry {
@@ -24,6 +25,7 @@ export interface AudioCacheEntry {
 export interface AudioCacheStats {
 	enabled: boolean;
 	maxSizeMb: number;
+	streamingEnabled: boolean;
 	totalBytes: number;
 	trackCount: number;
 	cacheDir: string;
@@ -32,6 +34,7 @@ export interface AudioCacheStats {
 const DEFAULT_CONFIG: AudioCacheConfig = {
 	enabled: true,
 	maxSizeMb: 2048, // 2 GB default
+	streamingEnabled: true,
 };
 
 const MAX_SINGLE_FILE_BYTES = 45 * 1024 * 1024; // 45 MB safety cap
@@ -128,6 +131,10 @@ class AudioCacheService {
 						typeof raw.maxSizeMb === 'number' && Number.isFinite(raw.maxSizeMb)
 							? Math.max(256, Math.min(10240, Math.round(raw.maxSizeMb)))
 							: DEFAULT_CONFIG.maxSizeMb,
+					streamingEnabled:
+						typeof raw.streamingEnabled === 'boolean'
+							? raw.streamingEnabled
+							: DEFAULT_CONFIG.streamingEnabled,
 				};
 			}
 		} catch {
@@ -191,6 +198,11 @@ class AudioCacheService {
 		return this.config.enabled;
 	}
 
+	public isStreamingEnabled(): boolean {
+		this.ensureInit();
+		return this.config.streamingEnabled;
+	}
+
 	public makeKey(providerId: string, trackId: string): string {
 		return `${providerId}:${trackId}`;
 	}
@@ -240,6 +252,7 @@ class AudioCacheService {
 		return {
 			enabled: this.config.enabled,
 			maxSizeMb: this.config.maxSizeMb,
+			streamingEnabled: this.config.streamingEnabled,
 			totalBytes,
 			trackCount: this.entries.size,
 			cacheDir: this.cacheDir,
@@ -253,6 +266,9 @@ class AudioCacheService {
 		}
 		if (typeof partial.maxSizeMb === 'number' && Number.isFinite(partial.maxSizeMb)) {
 			this.config.maxSizeMb = Math.max(256, Math.min(10240, Math.round(partial.maxSizeMb)));
+		}
+		if (typeof partial.streamingEnabled === 'boolean') {
+			this.config.streamingEnabled = partial.streamingEnabled;
 		}
 		this.saveConfig();
 		this.evictIfNeeded();
@@ -320,6 +336,63 @@ class AudioCacheService {
 			totalBytes -= entry.sizeBytes;
 		}
 		this.saveIndex();
+	}
+
+	public storeCompleteBuffer(rawKey: string, contentType: string, data: Buffer): boolean {
+		this.ensureInit();
+		if (!this.config.enabled) return false;
+		if (
+			!rawKey ||
+			!data ||
+			data.length < MIN_VALID_AUDIO_BYTES ||
+			data.length > MAX_SINGLE_FILE_BYTES
+		) {
+			return false;
+		}
+		if (this.entries.has(rawKey)) return true;
+
+		const cleanCt = (contentType || 'audio/mpeg').split(';')[0].trim().toLowerCase();
+		if (
+			cleanCt.includes('mpegurl') ||
+			cleanCt.includes('text/html') ||
+			cleanCt.includes('application/json')
+		) {
+			return false;
+		}
+
+		const hash = hashCacheKey(rawKey);
+		const ext = extFromContentType(cleanCt);
+		const finalFileName = `${hash}${ext}`;
+		const tempPath = path.join(this.cacheDir, `${hash}.stream.part`);
+		const finalPath = path.join(this.cacheDir, finalFileName);
+
+		try {
+			fs.writeFileSync(tempPath, data);
+			fs.renameSync(tempPath, finalPath);
+			const now = Date.now();
+			this.entries.set(rawKey, {
+				key: rawKey,
+				fileName: finalFileName,
+				contentType: cleanCt || 'audio/mpeg',
+				sizeBytes: data.length,
+				cachedAt: now,
+				lastAccessedAt: now,
+			});
+			this.evictIfNeeded();
+			this.saveIndex();
+			console.log(
+				`[AudioCache] Stream-cached ${rawKey} (${(data.length / 1024 / 1024).toFixed(2)} MB)`
+			);
+			return true;
+		} catch (err) {
+			try {
+				if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+			} catch {
+				// ignore
+			}
+			console.warn('[AudioCache] Failed to commit streamed buffer:', err);
+			return false;
+		}
 	}
 
 	public cacheStreamInBackground(rawKey: string, sourceUrl: string): void {

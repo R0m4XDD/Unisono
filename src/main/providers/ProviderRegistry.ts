@@ -326,9 +326,17 @@ export class ProviderRegistry {
 			streamUrl.includes('unisono_preview=1') ||
 			streamUrl.includes('cdns-preview') ||
 			streamUrl.includes('dzcdn.net');
-		if (providerId !== 'local' && !isPreviewStream && audioCache.isEnabled()) {
+		if (providerId !== 'local' && !isPreviewStream) {
 			const cacheKey = audioCache.makeKey(providerId, trackId);
-			audioCache.cacheStreamInBackground(cacheKey, streamUrl);
+			const isProxyStream =
+				streamUrl.includes('/stream?url=') && !streamUrl.toLowerCase().includes('.m3u8');
+			if (audioCache.isStreamingEnabled() && isProxyStream) {
+				const sep = streamUrl.includes('?') ? '&' : '?';
+				return `${streamUrl}${sep}key=${encodeURIComponent(cacheKey)}`;
+			}
+			if (audioCache.isEnabled()) {
+				audioCache.cacheStreamInBackground(cacheKey, streamUrl);
+			}
 		}
 
 		return streamUrl;

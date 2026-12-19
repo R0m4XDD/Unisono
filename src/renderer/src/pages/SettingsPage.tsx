@@ -1,4 +1,4 @@
-﻿import { UpdaterSettingsCard } from '../components/UpdaterSettingsCard';
+import { UpdaterSettingsCard } from '../components/UpdaterSettingsCard';
 import { NetworkProxyCard } from '../components/NetworkProxyCard';
 import { triggerStartupReplay } from '../components/StartupSplash';
 import {
@@ -1614,7 +1614,7 @@ export function SettingsPage() {
 					{/* === ПЛЕЕР: Геймерский оверлей, кроссфейд, приватный режим и импорт === */}
 					{showSection(
 						'playback',
-						'геймерский оверлей game overlay click-through игры alt+shift+o кроссфейд crossfade ghost mode приватный режим буфер обмена перехват ссылок импорт плейлист spotify youtube soundcloud taskbar панель задач трей tray tray-only сворачивать фон 0% gpu запуск в трее автозапуск windows старт'
+						'потоковая загрузка streaming range чанки кэш геймерский оверлей game overlay click-through игры alt+shift+o кроссфейд crossfade ghost mode приватный режим буфер обмена перехват ссылок импорт плейлист spotify youtube soundcloud taskbar панель задач трей tray tray-only сворачивать фон 0% gpu запуск в трее автозапуск windows старт'
 					) && (
 						<div className={`${CARD_CLS} p-5 space-y-4`}>
 							<div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1855,6 +1855,44 @@ export function SettingsPage() {
 
 							{/* Максимум производительности (Игровой режим) */}
 							<PerformanceSettingsCard />
+
+							{/* Потоковая загрузка треков (Range / чанки) */}
+							<div className="p-3.5 rounded-xl bg-background/75 border border-border/70">
+								<div className="flex items-start justify-between gap-3">
+									<div>
+										<div className="flex items-center gap-2">
+											<span className="text-sm font-medium text-foreground">
+												Потоковая загрузка треков (Range / чанки)
+											</span>
+											<span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 text-accent">
+												512 КБ
+											</span>
+										</div>
+										<p className="text-xs text-foreground/70 mt-0.5">
+											Подгружает аудио порциями с кэшированием на лету — быстрее старт и меньше
+											трафика при перемотке или скипе. Отключи, если CDN или прокси режут
+											Range-запросы
+										</p>
+									</div>
+									<label className="relative inline-flex items-center cursor-pointer shrink-0">
+										<input
+											type="checkbox"
+											checked={cacheStats?.streamingEnabled ?? true}
+											disabled={cacheBusy}
+											onChange={e => {
+												const streamingEnabled = e.target.checked;
+												setCacheBusy(true);
+												void unisono.cache
+													.setConfig({ streamingEnabled })
+													.then(setCacheStats)
+													.finally(() => setCacheBusy(false));
+											}}
+											className="sr-only peer"
+										/>
+										<div className="w-10 h-5 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-accent rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent" />
+									</label>
+								</div>
+							</div>
 
 							{/* Локальный офлайн-кэш «на лету» */}
 							<div className="p-3.5 rounded-xl bg-background/75 border border-border/70 space-y-3">

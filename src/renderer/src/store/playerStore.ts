@@ -120,6 +120,28 @@ function pickPlayableSource(sources?: TrackSource[]): TrackSource | undefined {
 	return sources.find(source => !!(source.trackId || source.providerTrackId));
 }
 
+function buildLocalMediaUrlFromFilePath(filePath: string): string {
+	const normalized = filePath.replace(/\\/g, '/');
+	return `unisono-media://local/?path=${encodeURIComponent(normalized)}`;
+}
+
+function getLocalFilePath(track: Track): string | null {
+	const raw = (track as Track & { filePath?: string }).filePath;
+	return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+function isLocalMediaTrack(track: Track): boolean {
+	if (
+		typeof track.url === 'string' &&
+		(track.url.startsWith('unisono-media://') || track.url.startsWith('file://'))
+	) {
+		return true;
+	}
+	if (getLocalFilePath(track)) return true;
+	const sources = track.sources ?? [];
+	return sources.length > 0 && sources.every(s => s.providerId === 'local');
+}
+
 function isStreamUrlExpired(url?: string): boolean {
 	if (!url || typeof url !== 'string') return true;
 	if (url.startsWith('unisono-media://') || url.includes('/cache?key=')) return false;
@@ -334,6 +356,15 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 						set({ isPlaying: false });
 						return;
 					}
+					if (isLocalMediaTrack(failedTrack)) {
+						console.error(
+							'[playerStore] Local track playback error — skipping online fallback for',
+							failedTrack.title,
+							failedTrack.url
+						);
+						set({ isPlaying: false });
+						return;
+					}
 					if (recoveryTrackId !== failedTrack.id) {
 						recoveryTrackId = failedTrack.id;
 						recoveryAttempts = 0;
@@ -532,6 +563,22 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 		forceRefresh = false,
 		excludeProviders?: Set<string>
 	): Promise<Track> => {
+		if (isLocalMediaTrack(track)) {
+			if (
+				typeof track.url === 'string' &&
+				(track.url.startsWith('unisono-media://') || track.url.startsWith('file://'))
+			) {
+				return track;
+			}
+			const localPath = getLocalFilePath(track);
+			if (localPath) {
+				return { ...track, url: buildLocalMediaUrlFromFilePath(localPath) };
+			}
+			throw new Error(
+				`Локальный файл недоступен для «${track.title || track.id}» (Local track has no playable file path)`
+			);
+		}
+
 		if (
 			!forceRefresh &&
 			track.url &&

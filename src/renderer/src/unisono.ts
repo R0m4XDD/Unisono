@@ -442,7 +442,11 @@ interface UnisonoAPI {
 	};
 	cache?: {
 		getStats: () => Promise<AudioCacheStats>;
-		setConfig: (partial: { enabled?: boolean; maxSizeMb?: number }) => Promise<AudioCacheStats>;
+		setConfig: (partial: {
+			enabled?: boolean;
+			maxSizeMb?: number;
+			streamingEnabled?: boolean;
+		}) => Promise<AudioCacheStats>;
 		clear: () => Promise<AudioCacheStats>;
 		hasKeys: (keys: string[]) => Promise<string[]>;
 		openFolder: () => Promise<boolean>;
@@ -612,6 +616,7 @@ export interface UpdateProgressEvent {
 export interface AudioCacheStats {
 	enabled: boolean;
 	maxSizeMb: number;
+	streamingEnabled: boolean;
 	totalBytes: number;
 	trackCount: number;
 	cacheDir: string;
@@ -919,15 +924,21 @@ export const unisono = {
 			Promise.resolve({
 				enabled: false,
 				maxSizeMb: 2048,
+				streamingEnabled: true,
 				totalBytes: 0,
 				trackCount: 0,
 				cacheDir: '',
 			}),
-		setConfig: (partial: { enabled?: boolean; maxSizeMb?: number }): Promise<AudioCacheStats> =>
+		setConfig: (partial: {
+			enabled?: boolean;
+			maxSizeMb?: number;
+			streamingEnabled?: boolean;
+		}): Promise<AudioCacheStats> =>
 			getAPI().cache?.setConfig(partial) ??
 			Promise.resolve({
 				enabled: false,
 				maxSizeMb: 2048,
+				streamingEnabled: true,
 				totalBytes: 0,
 				trackCount: 0,
 				cacheDir: '',
@@ -937,6 +948,7 @@ export const unisono = {
 			Promise.resolve({
 				enabled: false,
 				maxSizeMb: 2048,
+				streamingEnabled: true,
 				totalBytes: 0,
 				trackCount: 0,
 				cacheDir: '',

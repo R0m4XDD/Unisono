@@ -1,3 +1,4 @@
+import path from 'path';
 import { ipcMain, dialog, session, BrowserWindow } from 'electron';
 import { translateAndRomanizeLyrics } from '../providers/LyricsTranslationService';
 import {
@@ -33,6 +34,7 @@ import {
 	scanFolder,
 	getTrackByUrl,
 	dbTrackToTrack,
+	buildLocalMediaUrl,
 } from './scanner';
 import { folderWatcher } from './folderWatcher';
 import { UnifiedTrack, TrackSource, ProviderId } from '../../shared/types';
@@ -144,7 +146,7 @@ export function registerLibraryHandlers(): void {
 				artist: t.artist,
 				album: t.album ?? undefined,
 				duration: t.duration,
-				url: `unisono-media://${t.filePath}`,
+				url: buildLocalMediaUrl(t.filePath),
 				artwork: t.coverDataUrl ?? undefined,
 				coverDataUrl: t.coverDataUrl ?? undefined,
 				filePath: t.filePath || undefined,
@@ -882,46 +884,170 @@ function getMimeType(filePath: string): string {
 	return mimeTypes[ext] || 'application/octet-stream';
 }
 
-export function setupMediaProtocol(): void {
-	session.fromPartition('default').protocol.handle('unisono-media', async request => {
-		const url = new URL(request.url);
-		// Remove leading slash from pathname (URL.pathname starts with /)
-		let filePath = url.pathname;
-		if (filePath.startsWith('/')) {
-			filePath = filePath.slice(1);
+function resolveLocalMediaPath(rawUrl: string): string | null {
+	try {
+		const parsed = new URL(rawUrl);
+		const queryPath = parsed.searchParams.get('path');
+		if (queryPath && queryPath.trim().length > 0) {
+			return path.normalize(queryPath.trim());
 		}
 
-		if (!filePath || filePath === '/') {
+		// Legacy fallback: unisono-media://G:/dir/file.wav or unisono-media:///G:/dir/file.wav
+		let rawPath = decodeURIComponent(parsed.pathname || '');
+		const host = decodeURIComponent(parsed.hostname || '');
+
+		if (host && host.toLowerCase() !== 'local') {
+			if (/^[a-zA-Z]$/.test(host)) {
+				rawPath = `${host.toUpperCase()}:${rawPath}`;
+			} else if (/^[a-zA-Z]:$/.test(host)) {
+				rawPath = `${host}${rawPath}`;
+			} else {
+				rawPath = `${host}${rawPath}`;
+			}
+		} else if (/^\/[a-zA-Z]:/.test(rawPath)) {
+			rawPath = rawPath.slice(1);
+		} else if (rawPath.startsWith('/') && process.platform === 'win32') {
+			rawPath = rawPath.slice(1);
+		}
+
+		return rawPath ? path.normalize(rawPath) : null;
+	} catch {
+		return null;
+	}
+}
+
+function nodeReadStreamToWebStream(
+	nodeStream: import('fs').ReadStream
+): ReadableStream<Uint8Array> {
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			nodeStream.on('data', (chunk: string | Buffer) => {
+				try {
+					const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+					controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+				} catch {
+					nodeStream.destroy();
+				}
+			});
+			nodeStream.on('end', () => {
+				try {
+					controller.close();
+				} catch {
+					// Already closed
+				}
+			});
+			nodeStream.on('error', err => {
+				try {
+					controller.error(err);
+				} catch {
+					// Already errored/closed
+				}
+			});
+		},
+		cancel() {
+			nodeStream.destroy();
+		},
+	});
+}
+
+export function setupMediaProtocol(): void {
+	const handler = async (request: Request): Promise<Response> => {
+		const decodedPath = resolveLocalMediaPath(request.url);
+		if (!decodedPath) {
 			return new Response('Not Found', { status: 404 });
 		}
 
-		const decodedPath = decodeURIComponent(filePath);
-
 		try {
 			const fs = await import('fs');
-			if (!fs.existsSync(decodedPath)) {
+			let stat: import('fs').Stats;
+			try {
+				stat = await fs.promises.stat(decodedPath);
+			} catch {
 				return new Response('File not found', { status: 404 });
 			}
-
-			const fileBuffer = fs.readFileSync(decodedPath);
-			const mimeType = getMimeType(decodedPath);
-
-			const headers = new Headers();
-			headers.set('Content-Type', mimeType);
-			headers.set('Accept-Ranges', 'bytes');
-
-			// Check for Range header support
-			const rangeHeader = request.headers.get('Range');
-			if (rangeHeader) {
-				headers.set('Content-Range', rangeHeader);
+			if (!stat.isFile()) {
+				return new Response('Not Found', { status: 404 });
 			}
 
-			return new Response(fileBuffer, { status: 200, headers });
+			const totalSize = stat.size;
+			const mimeType = getMimeType(decodedPath);
+			const baseHeaders: Record<string, string> = {
+				'Content-Type': mimeType,
+				'Accept-Ranges': 'bytes',
+				'Access-Control-Allow-Origin': '*',
+				'Cache-Control': 'no-cache',
+			};
+
+			const rangeHeader = request.headers.get('Range') || request.headers.get('range');
+			if (rangeHeader) {
+				const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+				if (!match || (!match[1] && !match[2])) {
+					return new Response('Range Not Satisfiable', {
+						status: 416,
+						headers: { ...baseHeaders, 'Content-Range': `bytes */${totalSize}` },
+					});
+				}
+
+				let start: number;
+				let end: number;
+				if (!match[1] && match[2]) {
+					const suffix = parseInt(match[2], 10);
+					start = Math.max(0, totalSize - suffix);
+					end = totalSize - 1;
+				} else {
+					start = parseInt(match[1], 10);
+					end = match[2] ? Math.min(parseInt(match[2], 10), totalSize - 1) : totalSize - 1;
+				}
+
+				if (
+					!Number.isFinite(start) ||
+					!Number.isFinite(end) ||
+					start < 0 ||
+					start >= totalSize ||
+					start > end
+				) {
+					return new Response('Range Not Satisfiable', {
+						status: 416,
+						headers: { ...baseHeaders, 'Content-Range': `bytes */${totalSize}` },
+					});
+				}
+
+				const chunkSize = end - start + 1;
+				const headers = new Headers({
+					...baseHeaders,
+					'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+					'Content-Length': String(chunkSize),
+				});
+
+				if (request.method === 'HEAD') {
+					return new Response(null, { status: 206, headers });
+				}
+
+				const stream = fs.createReadStream(decodedPath, { start, end });
+				return new Response(nodeReadStreamToWebStream(stream), { status: 206, headers });
+			}
+
+			const headers = new Headers({
+				...baseHeaders,
+				'Content-Length': String(totalSize),
+			});
+			if (request.method === 'HEAD') {
+				return new Response(null, { status: 200, headers });
+			}
+
+			const stream = fs.createReadStream(decodedPath);
+			return new Response(nodeReadStreamToWebStream(stream), { status: 200, headers });
 		} catch (error) {
 			console.error('Media protocol error:', error);
 			return new Response('Internal server error', { status: 500 });
 		}
-	});
+	};
+
+	session.defaultSession.protocol.handle('unisono-media', handler);
+	const defaultPart = session.fromPartition('default');
+	if (defaultPart !== session.defaultSession) {
+		defaultPart.protocol.handle('unisono-media', handler);
+	}
 }
 
 export function closeLibrary(): void {

@@ -641,6 +641,7 @@ contextBridge.exposeInMainWorld('unisono', {
 		getStats: async (): Promise<{
 			enabled: boolean;
 			maxSizeMb: number;
+			streamingEnabled: boolean;
 			totalBytes: number;
 			trackCount: number;
 			cacheDir: string;
@@ -648,9 +649,11 @@ contextBridge.exposeInMainWorld('unisono', {
 		setConfig: async (partial: {
 			enabled?: boolean;
 			maxSizeMb?: number;
+			streamingEnabled?: boolean;
 		}): Promise<{
 			enabled: boolean;
 			maxSizeMb: number;
+			streamingEnabled: boolean;
 			totalBytes: number;
 			trackCount: number;
 			cacheDir: string;
@@ -658,6 +661,7 @@ contextBridge.exposeInMainWorld('unisono', {
 		clear: async (): Promise<{
 			enabled: boolean;
 			maxSizeMb: number;
+			streamingEnabled: boolean;
 			totalBytes: number;
 			trackCount: number;
 			cacheDir: string;

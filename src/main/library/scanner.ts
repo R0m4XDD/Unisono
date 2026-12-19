@@ -177,7 +177,12 @@ export async function syncFolderIncremental(folderPath: string): Promise<Increme
 			removeTrack(track.id);
 			result.removed++;
 		} else {
-			existingNormPaths.add(norm);
+			const needsMetaRefresh =
+				isGenericTrackName(track.title) ||
+				(isUnknownLocalArtist(track.artist) && !track.coverDataUrl);
+			if (!needsMetaRefresh) {
+				existingNormPaths.add(norm);
+			}
 		}
 	}
 
@@ -253,44 +258,226 @@ function listAudioFiles(dir: string): string[] {
 	return files;
 }
 
-async function parseTrack(filePath: string, addedAt: string): Promise<Track | null> {
-	try {
-		const metadata = await parseFile(filePath);
+const GENERIC_TRACK_NAME_RE =
+	/^(?:audio|track|song|music|bgm|sound|output|recording|untitled|stream|preview|media|file|audio_?file|track[\s_-]*\d+|\d{1,3})$/i;
 
-		const common = metadata.common;
-		const title = common.title || path.basename(filePath, path.extname(filePath));
-		const artist = common.artist || 'Unknown Artist';
-		const album = common.album;
-		const bitrate = metadata.format?.bitrate ? Math.floor(metadata.format.bitrate) : undefined;
+const UNKNOWN_ARTIST_RE =
+	/^(?:unknown|unknown\s+artist|various\s+artists|неизвестный\s+исполнитель|без\s+исполнителя)$/i;
 
-		const coverDataUrl =
-			common.picture && common.picture.length > 0
-				? bufferToDataURL(common.picture[0].data, common.picture[0].format || 'image/jpeg')
-				: undefined;
+const COVER_CANDIDATE_NAMES = [
+	'bg.png',
+	'bg.jpg',
+	'bg.jpeg',
+	'bg.webp',
+	'cover.jpg',
+	'cover.jpeg',
+	'cover.png',
+	'cover.webp',
+	'folder.jpg',
+	'folder.jpeg',
+	'folder.png',
+	'folder.webp',
+	'front.jpg',
+	'front.png',
+	'artwork.jpg',
+	'artwork.png',
+	'background.jpg',
+	'background.png',
+	'background.jpeg',
+	'thumb.jpg',
+	'thumb.png',
+];
 
-		const id = crypto.createHash('sha256').update(filePath).digest('hex');
+const MAX_LOCAL_COVER_BYTES = 6 * 1024 * 1024;
 
+export function isGenericTrackName(name?: string | null): boolean {
+	const trimmed = (name || '').trim();
+	if (!trimmed) return true;
+	return GENERIC_TRACK_NAME_RE.test(trimmed);
+}
+
+export function isUnknownLocalArtist(artist?: string | null): boolean {
+	const trimmed = (artist || '').trim();
+	if (!trimmed) return true;
+	return UNKNOWN_ARTIST_RE.test(trimmed);
+}
+
+export function buildLocalMediaUrl(filePath: string): string {
+	const normalized = filePath.replace(/\\/g, '/');
+	return `unisono-media://local/?path=${encodeURIComponent(normalized)}`;
+}
+
+export function parseFolderTitleArtist(rawFolderName: string): {
+	artist?: string;
+	title: string;
+} {
+	const cleaned = rawFolderName.trim();
+	if (!cleaned) return { title: '' };
+	// Убираем ведущий osu!-ID (например "100101 Aiobahn & DEMONDICE - Demon's Shot")
+	const withoutOsuId = cleaned.replace(/^\d{3,}\s+/, '').trim() || cleaned;
+	const dashMatch = withoutOsuId.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+	if (dashMatch?.[1] && dashMatch?.[2]) {
 		return {
-			id,
-			title,
-			artist,
-			album,
-			duration: Math.round(metadata.format?.duration || 0),
-			filePath,
-			coverDataUrl: coverDataUrl ?? null,
-			bitrate: bitrate ?? null,
-			addedAt,
-			sources: [
-				{
-					providerId: 'local',
-					trackId: id,
-					quality: bitrate ? `${Math.round(bitrate / 1000)}kbps` : undefined,
-				},
-			],
+			artist: dashMatch[1].trim(),
+			title: dashMatch[2].trim(),
 		};
-	} catch (error) {
-		throw error;
 	}
+	return { title: withoutOsuId };
+}
+
+export function resolveLocalTrackMetadata(
+	filePath: string,
+	common: { title?: string; artist?: string; album?: string }
+): { title: string; artist: string; album?: string } {
+	const fileBase = path.basename(filePath, path.extname(filePath)).trim();
+	const parentDirName = path.basename(path.dirname(filePath)).trim();
+
+	const tagTitle = (common.title || '').trim();
+	const tagArtist = (common.artist || '').trim();
+
+	const hasRealTagTitle = !isGenericTrackName(tagTitle);
+	const hasRealTagArtist = !isUnknownLocalArtist(tagArtist);
+
+	let title = hasRealTagTitle ? tagTitle : '';
+	let artist = hasRealTagArtist ? tagArtist : '';
+
+	if (!title) {
+		if (!isGenericTrackName(fileBase)) {
+			const fromFile = parseFolderTitleArtist(fileBase);
+			title = fromFile.title || fileBase;
+			if (!artist && fromFile.artist) {
+				artist = fromFile.artist;
+			}
+		} else if (parentDirName) {
+			const fromFolder = parseFolderTitleArtist(parentDirName);
+			title = fromFolder.title || parentDirName;
+			if (!artist && fromFolder.artist) {
+				artist = fromFolder.artist;
+			}
+		}
+	} else if (!artist && parentDirName) {
+		const fromFolder = parseFolderTitleArtist(parentDirName);
+		if (fromFolder.artist) {
+			artist = fromFolder.artist;
+		}
+	}
+
+	if (!title) {
+		title = parentDirName || fileBase || 'Untitled';
+	}
+	if (!artist) {
+		artist = 'Unknown Artist';
+	}
+
+	return {
+		title,
+		artist,
+		album: common.album?.trim() || undefined,
+	};
+}
+
+function getImageMimeByExt(filePath: string): string {
+	const ext = path.extname(filePath).toLowerCase();
+	if (ext === '.png') return 'image/png';
+	if (ext === '.webp') return 'image/webp';
+	return 'image/jpeg';
+}
+
+function findOsuBackgroundFilename(dir: string, entries: fs.Dirent[]): string | null {
+	const osuEntry = entries.find(e => e.isFile() && e.name.toLowerCase().endsWith('.osu'));
+	if (!osuEntry) return null;
+	try {
+		const raw = fs.readFileSync(path.join(dir, osuEntry.name), 'utf8');
+		const match = raw.match(/^(?:0,0,|Background,)\s*"([^"]+\.(?:png|jpe?g|webp))"/im);
+		return match?.[1] ? match[1].trim() : null;
+	} catch {
+		return null;
+	}
+}
+
+function findFolderCoverDataUrl(audioFilePath: string): string | undefined {
+	const dir = path.dirname(audioFilePath);
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return undefined;
+	}
+
+	const lowerMap = new Map<string, string>();
+	for (const entry of entries) {
+		if (entry.isFile()) {
+			lowerMap.set(entry.name.toLowerCase(), entry.name);
+		}
+	}
+
+	let coverFileName: string | undefined;
+	for (const candidate of COVER_CANDIDATE_NAMES) {
+		const hit = lowerMap.get(candidate);
+		if (hit) {
+			coverFileName = hit;
+			break;
+		}
+	}
+
+	if (!coverFileName) {
+		const osuBg = findOsuBackgroundFilename(dir, entries);
+		if (osuBg) {
+			const hit = lowerMap.get(osuBg.toLowerCase());
+			if (hit) coverFileName = hit;
+		}
+	}
+
+	if (!coverFileName) return undefined;
+
+	const fullCoverPath = path.join(dir, coverFileName);
+	try {
+		const stat = fs.statSync(fullCoverPath);
+		if (!stat.isFile() || stat.size === 0 || stat.size > MAX_LOCAL_COVER_BYTES) {
+			return undefined;
+		}
+		const buf = fs.readFileSync(fullCoverPath);
+		return bufferToDataURL(buf, getImageMimeByExt(fullCoverPath));
+	} catch {
+		return undefined;
+	}
+}
+
+async function parseTrack(filePath: string, addedAt: string): Promise<Track | null> {
+	const metadata = await parseFile(filePath);
+	const common = metadata.common;
+	const resolved = resolveLocalTrackMetadata(filePath, {
+		title: common.title,
+		artist: common.artist,
+		album: common.album,
+	});
+	const bitrate = metadata.format?.bitrate ? Math.floor(metadata.format.bitrate) : undefined;
+
+	const coverDataUrl =
+		common.picture && common.picture.length > 0
+			? bufferToDataURL(common.picture[0].data, common.picture[0].format || 'image/jpeg')
+			: findFolderCoverDataUrl(filePath);
+
+	const id = crypto.createHash('sha256').update(filePath).digest('hex');
+
+	return {
+		id,
+		title: resolved.title,
+		artist: resolved.artist,
+		album: resolved.album,
+		duration: Math.round(metadata.format?.duration || 0),
+		filePath,
+		coverDataUrl: coverDataUrl ?? null,
+		bitrate: bitrate ?? null,
+		addedAt,
+		sources: [
+			{
+				providerId: 'local',
+				trackId: id,
+				quality: bitrate ? `${Math.round(bitrate / 1000)}kbps` : undefined,
+			},
+		],
+	};
 }
 
 function bufferToDataURL(buffer: Buffer | Uint8Array, mimeType: string): string {
@@ -321,7 +508,7 @@ export function dbTrackToTrack(dbTrack: DbTrack): UnifiedTrack {
 		artist: dbTrack.artist,
 		album: dbTrack.album ?? undefined,
 		duration: dbTrack.duration,
-		url: `unisono-media://${dbTrack.filePath}`,
+		url: buildLocalMediaUrl(dbTrack.filePath),
 		artwork: dbTrack.coverDataUrl ?? undefined,
 		bitrate: dbTrack.bitrate ?? undefined,
 		sources: [

@@ -4,6 +4,7 @@ import fs from 'fs';
 import { URL } from 'url';
 import { AddressInfo } from 'net';
 import { audioCache } from '../cache/AudioCacheService';
+import { progressiveStreamManager } from './ProgressiveStreamManager';
 import { getUpstreamProxyAgent } from '../network/NetworkProxyService';
 
 interface ProxyState {
@@ -401,9 +402,11 @@ function handleProxyRequest(req: http.IncomingMessage, res: http.ServerResponse)
 		return;
 	}
 	let url = '';
+	let cacheKey: string | undefined;
 	if (rawPath.startsWith('stream?')) {
 		const searchParams = new URLSearchParams(rawPath.split('?')[1] || '');
 		url = searchParams.get('url') || '';
+		cacheKey = searchParams.get('key') || undefined;
 	} else {
 		try {
 			url = decodeURIComponent(rawPath);
@@ -417,7 +420,32 @@ function handleProxyRequest(req: http.IncomingMessage, res: http.ServerResponse)
 		return;
 	}
 
+	if (cacheKey && audioCache.hasKey(cacheKey)) {
+		serveCachedAudio(req, res, cacheKey);
+		return;
+	}
+
 	const range = typeof req.headers['range'] === 'string' ? req.headers['range'] : undefined;
+	const isPreview =
+		url.includes('unisono_preview=1') || url.includes('cdns-preview') || url.includes('dzcdn.net');
+	const isHls = url.toLowerCase().includes('.m3u8');
+
+	if (audioCache.isStreamingEnabled() && req.method === 'GET' && !isHls && !isPreview) {
+		progressiveStreamManager
+			.serve(req, res, url, cacheKey, {
+				buildHeaders: buildUpstreamHeaders,
+				getIpFamily: getGoogleVideoIpFamily,
+				isGoogleVideoUrl,
+				isSoundCloudUrl,
+				corsHeaders: CORS_HEADERS,
+				fallbackProxy: proxyToUrl,
+			})
+			.catch(error => {
+				console.error('[Proxy] Progressive stream error:', error);
+				sendError(res, 502, 'Proxy error');
+			});
+		return;
+	}
 
 	proxyToUrl(res, url, { method: req.method, range }, req).catch(error => {
 		console.error('[Proxy] Proxy error:', error);
@@ -458,6 +486,7 @@ export function startStreamProxy(): Promise<number> {
 }
 
 export function stopStreamProxy(): void {
+	progressiveStreamManager.clearSessions();
 	if (proxyState.server) {
 		try {
 			proxyState.server.closeAllConnections?.();
