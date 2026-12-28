@@ -80,6 +80,7 @@ export class SoundCloudProvider implements MusicProvider {
 	private status: 'online' | 'degraded' | 'offline' = 'online';
 	private clientId: string | null = null;
 	private clientIdExpiresAt = 0;
+	private pendingClientIdPromise: Promise<string> | null = null;
 
 	// Stream URL cache
 	private streamCache: Map<string, { url: string; expiresAt: number }> = new Map();
@@ -88,9 +89,9 @@ export class SoundCloudProvider implements MusicProvider {
 	// YouTube Music fallback for HLS-only tracks
 	private ytMusic: YouTubeMusicProvider;
 
-	constructor() {
+	constructor(ytMusic?: YouTubeMusicProvider) {
 		this.loadCachedClientId();
-		this.ytMusic = new YouTubeMusicProvider();
+		this.ytMusic = ytMusic ?? new YouTubeMusicProvider();
 		onNetworkProxyChanged(() => {
 			this.streamCache.clear();
 		});
@@ -142,20 +143,79 @@ export class SoundCloudProvider implements MusicProvider {
 	}
 
 	/**
-	 * Парсит актуальный client_id со страницы soundcloud.com.
-	 * Скачивает HTML, извлекает URL JS-бандлов (a-v2.sndcdn.com/assets/*.js),
-	 * перебирает их с конца (новейшие первые) и ищет client_id через regex.
+	 * Парсит актуальный client_id из SoundCloud Widget (w.soundcloud.com/player -> widget.sndcdn.com)
+	 * с фолбэком на главную страницу soundcloud.com (a-v2.sndcdn.com/assets/*.js).
+	 * Widget не закрыт AWS WAF (HTTP 202), поэтому стабильно работает на чистом профиле.
 	 */
-	private async fetchFreshClientId(): Promise<string> {
-		console.log('[SoundCloudProvider] Fetching fresh client_id from soundcloud.com...');
+	private async extractClientIdFromJsBundles(jsUrls: string[]): Promise<string | null> {
+		const ua =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+		for (const jsUrl of [...jsUrls].reverse()) {
+			try {
+				const jsResponse = await fetch(jsUrl, {
+					headers: { 'User-Agent': ua },
+					signal: AbortSignal.timeout(7000),
+				});
+				if (!jsResponse.ok) continue;
 
-		// 1. Получаем HTML главной страницы
+				const jsContent = await jsResponse.text();
+				// Поддерживаем как client_id:"...", так и тернарник в widget.js: client_id:a?"KEY1":"KEY2"
+				const patterns = [
+					/["']?client_id["']?\s*:\s*["']([a-zA-Z0-9]{20,40})["']/,
+					/["']?client_id["']?\s*:\s*[^,;}\n]{0,30}?["']([a-zA-Z0-9]{20,40})["']/,
+				];
+				for (const re of patterns) {
+					const match = jsContent.match(re);
+					if (match && match[1]) {
+						console.log(`[SoundCloudProvider] Found client_id in ${jsUrl}`);
+						return match[1];
+					}
+				}
+			} catch (error) {
+				console.warn(`[SoundCloudProvider] Failed to check JS bundle ${jsUrl}:`, error);
+			}
+		}
+		return null;
+	}
+
+	private async fetchFreshClientId(): Promise<string> {
+		console.log('[SoundCloudProvider] Fetching fresh client_id...');
+		const ua =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+		// 1. Primary: SoundCloud embedded player widget (bypasses soundcloud.com HTTP 202 WAF)
+		try {
+			const widgetRes = await fetch(
+				'https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/293',
+				{
+					headers: {
+						'User-Agent': ua,
+						Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+					},
+					signal: AbortSignal.timeout(6000),
+				}
+			);
+			if (widgetRes.ok) {
+				const widgetHtml = await widgetRes.text();
+				const widgetJsUrls = [
+					...widgetHtml.matchAll(/(https:\/\/widget\.sndcdn\.com\/widget-[^"'\s<>]+\.js)/g),
+				].map(m => m[1]);
+				if (widgetJsUrls.length > 0) {
+					const cid = await this.extractClientIdFromJsBundles(widgetJsUrls);
+					if (cid) return cid;
+				}
+			}
+		} catch (err) {
+			console.warn('[SoundCloudProvider] Widget client_id lookup failed, trying main site:', err);
+		}
+
+		// 2. Fallback: main soundcloud.com page bundles
 		const htmlResponse = await fetch(SOUNDCLOUD_HOST, {
 			headers: {
-				'User-Agent':
-					'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+				'User-Agent': ua,
 				Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
 			},
+			signal: AbortSignal.timeout(6000),
 		});
 
 		if (!htmlResponse.ok) {
@@ -163,8 +223,6 @@ export class SoundCloudProvider implements MusicProvider {
 		}
 
 		const html = await htmlResponse.text();
-
-		// 2. Извлекаем URL JS-бандлов: a-v2.sndcdn.com/assets/*.js
 		const jsBundleRegex = /(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"']+\.js)/g;
 		const jsUrls = [...html.matchAll(jsBundleRegex)].map(m => m[1]);
 
@@ -172,34 +230,8 @@ export class SoundCloudProvider implements MusicProvider {
 			throw new Error('No JS bundle URLs found on soundcloud.com');
 		}
 
-		console.log(`[SoundCloudProvider] Found ${jsUrls.length} JS bundles, checking from newest...`);
-
-		// 3. Перебираем бандлы с конца (новейшие — в конце HTML)
-		for (const jsUrl of jsUrls.reverse()) {
-			try {
-				const jsResponse = await fetch(jsUrl, {
-					headers: {
-						'User-Agent':
-							'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-					},
-				});
-
-				if (!jsResponse.ok) continue;
-
-				const jsContent = await jsResponse.text();
-
-				// Ищем client_id в формате: "client_id":"..." или client_id:"..." или client_id: "..."
-				const clientIdRegex = /["']?client_id["']?\s*:\s*["']([a-zA-Z0-9]+)["']/;
-				const match = jsContent.match(clientIdRegex);
-
-				if (match && match[1] && match[1].length > 10) {
-					console.log(`[SoundCloudProvider] Found client_id in ${jsUrl}`);
-					return match[1];
-				}
-			} catch (error) {
-				console.warn(`[SoundCloudProvider] Failed to check JS bundle ${jsUrl}:`, error);
-			}
-		}
+		const cid = await this.extractClientIdFromJsBundles(jsUrls);
+		if (cid) return cid;
 
 		throw new Error('Could not extract client_id from any JS bundle');
 	}
@@ -209,9 +241,20 @@ export class SoundCloudProvider implements MusicProvider {
 			return this.clientId;
 		}
 
-		const clientId = await this.fetchFreshClientId();
-		this.saveCachedClientId(clientId);
-		return clientId;
+		if (this.pendingClientIdPromise) {
+			return this.pendingClientIdPromise;
+		}
+
+		this.pendingClientIdPromise = this.fetchFreshClientId()
+			.then(clientId => {
+				this.saveCachedClientId(clientId);
+				return clientId;
+			})
+			.finally(() => {
+				this.pendingClientIdPromise = null;
+			});
+
+		return this.pendingClientIdPromise;
 	}
 
 	async getStatus(): Promise<ProviderStatus> {
@@ -290,7 +333,7 @@ export class SoundCloudProvider implements MusicProvider {
 					title: item.title,
 					artists: [item.user?.username ?? 'Unknown Artist'],
 					album: '',
-					duration: Math.floor((item.duration ?? 0) / 1000), // ms to seconds
+					duration: Math.floor((item.full_duration ?? item.duration ?? 0) / 1000), // ms to seconds
 					cover: item.artwork_url?.replace('-large', '-t500x500') || item.user?.avatar_url,
 					sources: [
 						{
@@ -470,10 +513,15 @@ export class SoundCloudProvider implements MusicProvider {
 				}
 
 				// Strict priority: progressive only (native audio/mpeg) — NEVER use 30s Go+ preview snips!
-				const isPreviewSnip = (trackData as { policy?: string }).policy === 'SNIP';
+				const isPreviewSnip =
+					(trackData as { policy?: string }).policy === 'SNIP' ||
+					(typeof trackData.full_duration === 'number' &&
+						trackData.full_duration > 45_000 &&
+						(trackData.duration ?? 0) <= 32_000);
 				const progressiveTranscoding = !isPreviewSnip
 					? transcodings.find(
-							t => t.format?.protocol === 'progressive' && !(t as { snipped?: boolean }).snipped
+							t =>
+								t.format?.protocol === 'progressive' && !t.snipped && !t.url.includes('/preview/')
 						)
 					: undefined;
 
@@ -526,7 +574,7 @@ export class SoundCloudProvider implements MusicProvider {
 					? transcodings
 							.filter(t => {
 								if (t.format?.protocol !== 'hls') return false;
-								if ((t as { snipped?: boolean }).snipped) return false;
+								if (t.snipped || t.url.includes('/preview/')) return false;
 								const mime = (t.format?.mime_type || '').toLowerCase();
 								// audio/mpegurl (abr_sq) стабильно возвращает HTTP 404 {}
 								if (mime.includes('mpegurl')) return false;
@@ -621,7 +669,7 @@ export class SoundCloudProvider implements MusicProvider {
 							)
 						: strippedTitle
 					).trim() || rawTitle;
-				const searchQuery = `${artist} - ${cleanTitle}`;
+				const searchQuery = `${artist} ${cleanTitle}`.trim();
 
 				try {
 					let searchResults = await this.ytMusic.search(searchQuery);
@@ -637,7 +685,9 @@ export class SoundCloudProvider implements MusicProvider {
 					let bestScore = Infinity;
 					let bestDurationDiff = Infinity;
 
-					const targetDuration = Math.floor((trackData.duration ?? 0) / 1000);
+					const targetDuration = Math.floor(
+						(trackData.full_duration ?? trackData.duration ?? 0) / 1000
+					);
 					const originalTitleLower = rawTitle.toLowerCase();
 					const hasVariantInOriginal = [
 						'slowed',
@@ -796,8 +846,12 @@ export class SoundCloudProvider implements MusicProvider {
 					console.warn('[SoundCloudProvider] YouTube Music fallback failed:', ytError);
 				}
 
-				// If fallback also failed, try HLS as last resort
-				const hlsTranscoding = transcodings.find(t => t.format?.protocol === 'hls');
+				// If fallback also failed, try non-snipped HLS as last resort (NEVER serve 30s Go+ preview snips!)
+				const hlsTranscoding = !isPreviewSnip
+					? transcodings.find(
+							t => t.format?.protocol === 'hls' && !t.snipped && !t.url.includes('/preview/')
+						)
+					: undefined;
 				if (hlsTranscoding) {
 					console.log(`[SoundCloudProvider] Trying HLS as last resort for track ${trackId}`);
 					const auth = trackData.track_authorization
@@ -863,6 +917,8 @@ interface SoundCloudTrack {
 	id: number;
 	title: string;
 	duration: number;
+	full_duration?: number;
+	policy?: string;
 	streamable: boolean;
 	genre?: string;
 	tag_list?: string;
@@ -876,6 +932,7 @@ interface SoundCloudTrack {
 	media?: {
 		transcodings?: Array<{
 			url: string;
+			snipped?: boolean;
 			format: {
 				protocol: string;
 				mime_type: string;
@@ -891,6 +948,8 @@ interface SoundCloudTrackResponse {
 	id: number;
 	title: string;
 	duration: number;
+	full_duration?: number;
+	policy?: string;
 	streamable: boolean;
 	artwork_url?: string;
 	user?: {
@@ -901,6 +960,7 @@ interface SoundCloudTrackResponse {
 	media?: {
 		transcodings?: Array<{
 			url: string;
+			snipped?: boolean;
 			format: {
 				protocol: string;
 				mime_type: string;

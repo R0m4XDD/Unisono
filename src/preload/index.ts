@@ -388,8 +388,12 @@ contextBridge.exposeInMainWorld('unisono', {
 			return ipcRenderer.invoke('unisono:providers:getRelated', providerId, trackId);
 		},
 
-		findMusicVideo: async (title: string, artist: string): Promise<MusicVideoResult | null> => {
-			return ipcRenderer.invoke('unisono:providers:findMusicVideo', title, artist);
+		findMusicVideo: async (
+			title: string,
+			artist: string,
+			forceRefresh?: boolean
+		): Promise<MusicVideoResult | null> => {
+			return ipcRenderer.invoke('unisono:providers:findMusicVideo', title, artist, forceRefresh);
 		},
 
 		importUrl: async (url: string, importId?: string): Promise<ImportedUrlResult | null> => {

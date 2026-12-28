@@ -203,9 +203,9 @@ export class SpotifyProvider implements MusicProvider {
 	private pendingStreams = new Map<string, Promise<string>>();
 	private rateLimitedUntil = 0;
 
-	constructor() {
-		this.ytMusic = new YouTubeMusicProvider();
-		this.soundCloud = new SoundCloudProvider();
+	constructor(ytMusic?: YouTubeMusicProvider, soundCloud?: SoundCloudProvider) {
+		this.ytMusic = ytMusic ?? new YouTubeMusicProvider();
+		this.soundCloud = soundCloud ?? new SoundCloudProvider(this.ytMusic);
 		onNetworkProxyChanged(() => {
 			this.streamCache.clear();
 		});

@@ -39,8 +39,6 @@ const QUICK_TAGS = [
 	{ tag: 'anime', label: 'Anime OST' },
 ];
 
-const ONLINE_PRIORITY = ['ytmusic', 'deezer', 'soundcloud', 'spotify'];
-const ALL_PRIORITY = ['ytmusic', 'deezer', 'soundcloud', 'spotify', 'local'];
 const KNOWN_PROVIDERS = ['ytmusic', 'deezer', 'soundcloud', 'spotify', 'local'] as const;
 
 interface ArtistHit {
@@ -65,36 +63,6 @@ function formatFansCount(n?: number, source?: ArtistHit['source']): string {
 interface SimplePlaylist {
 	id: string;
 	name: string;
-}
-
-function pickPlayableSource(
-	sources?: TrackSource[],
-	filterMode?: SearchFilter
-): TrackSource | undefined {
-	if (!sources || sources.length === 0) return undefined;
-
-	if (
-		filterMode &&
-		filterMode !== 'all' &&
-		KNOWN_PROVIDERS.includes(filterMode as (typeof KNOWN_PROVIDERS)[number])
-	) {
-		const match = sources.find(source => source.providerId === filterMode);
-		if (match) return match;
-	}
-
-	const priority =
-		filterMode && filterMode !== 'all'
-			? [filterMode, ...ONLINE_PRIORITY.filter(p => p !== filterMode)]
-			: ALL_PRIORITY;
-
-	for (const providerId of priority) {
-		const match = sources.find(
-			source => source.providerId === providerId && !!(source.trackId || source.providerTrackId)
-		);
-		if (match) return match;
-	}
-
-	return sources.find(source => !!(source.trackId || source.providerTrackId));
 }
 
 function pickDisplaySource(
@@ -816,36 +784,8 @@ export function SearchPage() {
 		updateSearchUrl(e.target.value);
 	};
 
-	const buildTrackFromUnified = useCallback(
-		async (unifiedTrack: UnifiedTrack): Promise<Track | null> => {
-			const source = pickPlayableSource(unifiedTrack.sources, filterMode);
-			const sourceTrackId = source?.trackId || source?.providerTrackId;
-			if (!source?.providerId || !sourceTrackId) return null;
-
-			try {
-				const streamUrl = await unisono.providers.getStream(source.providerId, sourceTrackId);
-				if (!streamUrl || typeof streamUrl !== 'string' || streamUrl.length === 0) return null;
-
-				return {
-					id: unifiedTrack.id,
-					title: unifiedTrack.title,
-					artist: unifiedTrack.artists.join(', '),
-					album: unifiedTrack.album,
-					duration: unifiedTrack.duration,
-					url: streamUrl,
-					artwork: unifiedTrack.cover,
-					sources: unifiedTrack.sources,
-				};
-			} catch (err) {
-				console.warn('[SearchPage] Primary source stream failed, delegating to fallback:', err);
-				return null;
-			}
-		},
-		[filterMode]
-	);
-
 	const handlePlayTrack = useCallback(
-		async (track: UnifiedTrack, index: number, allResults: UnifiedTrack[]) => {
+		async (_track: UnifiedTrack, index: number, allResults: UnifiedTrack[]) => {
 			const tracksForQueue: Track[] = allResults.map(t => ({
 				id: t.id,
 				title: t.title,
@@ -857,13 +797,11 @@ export function SearchPage() {
 				sources: t.sources,
 			}));
 
-			const clickedTrack = await buildTrackFromUnified(track);
-			if (clickedTrack) {
-				tracksForQueue[index] = clickedTrack;
-			}
-			await playFromList(tracksForQueue, index);
+			const preferred =
+				filterMode && filterMode !== 'all' && filterMode !== 'lyrics' ? filterMode : undefined;
+			await playFromList(tracksForQueue, index, preferred);
 		},
-		[buildTrackFromUnified, playFromList]
+		[filterMode, playFromList]
 	);
 
 	const handleAddToQueue = useCallback(
@@ -1803,9 +1741,7 @@ export function SearchPage() {
 	};
 
 	return (
-		<div
-			className={cn('flex-1 overflow-y-auto px-5 pt-0', layoutMode === 'island' ? 'pb-28' : 'pb-8')}
-		>
+		<div className="flex-1 overflow-y-auto px-5 pt-0 pb-28">
 			<div className="max-w-5xl mx-auto">
 				{renderSearchHeader()}
 				{filterMode === 'lyrics' ? (

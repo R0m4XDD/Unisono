@@ -318,7 +318,11 @@ interface UnisonoAPI {
 		getStream: (providerId: string, trackId: string, forceRefresh?: boolean) => Promise<string>;
 		getLibrary: () => Promise<UnifiedTrack[]>;
 		getRelated: (providerId: string, trackId: string) => Promise<UnifiedTrack[]>;
-		findMusicVideo: (title: string, artist: string) => Promise<MusicVideoResult | null>;
+		findMusicVideo: (
+			title: string,
+			artist: string,
+			forceRefresh?: boolean
+		) => Promise<MusicVideoResult | null>;
 		getArtistProfile: (artistName: string, hint?: ArtistProfileHint) => Promise<ArtistProfile>;
 		getAlbumDetails: (
 			albumId: string,
@@ -866,8 +870,8 @@ export const unisono = {
 		getLibrary: () => getAPI().providers.getLibrary(),
 		getRelated: (providerId: string, trackId: string) =>
 			getAPI().providers.getRelated(providerId, trackId),
-		findMusicVideo: (title: string, artist: string) =>
-			getAPI().providers.findMusicVideo(title, artist),
+		findMusicVideo: (title: string, artist: string, forceRefresh?: boolean) =>
+			getAPI().providers.findMusicVideo(title, artist, forceRefresh),
 		getArtistProfile: (artistName: string, hint?: ArtistProfileHint) =>
 			getAPI().providers.getArtistProfile(artistName, hint),
 		getAlbumDetails: (

@@ -107,8 +107,19 @@ function savePlaybackSession(state: {
 	}
 }
 
-function pickPlayableSource(sources?: TrackSource[]): TrackSource | undefined {
+function pickPlayableSource(
+	sources?: TrackSource[],
+	preferredProvider?: string
+): TrackSource | undefined {
 	if (!sources || sources.length === 0) return undefined;
+
+	if (preferredProvider && preferredProvider !== 'all' && preferredProvider !== 'local') {
+		const preferred = sources.find(
+			source =>
+				source.providerId === preferredProvider && !!(source.trackId || source.providerTrackId)
+		);
+		if (preferred) return preferred;
+	}
 
 	for (const providerId of STREAM_SOURCE_PRIORITY) {
 		const match = sources.find(
@@ -189,7 +200,7 @@ type PlayerState = {
 	setVolume: (volume: number) => void;
 	toggleMute: () => void;
 	setQueue: (tracks: Track[], startIndex?: number) => void;
-	playFromList: (tracks: Track[], startIndex?: number) => void;
+	playFromList: (tracks: Track[], startIndex?: number, preferredProvider?: string) => void;
 	playQueueIndex: (index: number) => Promise<void>;
 	addToQueue: (track: Track) => void;
 	removeFromQueue: (index: number) => void;
@@ -561,7 +572,8 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 		track: Track,
 		excludeUrl?: string,
 		forceRefresh = false,
-		excludeProviders?: Set<string>
+		excludeProviders?: Set<string>,
+		preferredProvider?: string
 	): Promise<Track> => {
 		if (isLocalMediaTrack(track)) {
 			if (
@@ -592,7 +604,7 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 
 		// 1. Try all listed sources in priority order (never stop on the first failing source!)
 		const candidateSources: TrackSource[] = [];
-		const primary = pickPlayableSource(track.sources);
+		const primary = pickPlayableSource(track.sources, preferredProvider);
 		if (primary) candidateSources.push(primary);
 		for (const src of track.sources ?? []) {
 			if (!src || src === primary) continue;
@@ -963,16 +975,23 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 			persistNow();
 		},
 
-		async playFromList(tracks: Track[], startIndex: number = 0) {
+		async playFromList(tracks: Track[], startIndex: number = 0, preferredProvider?: string) {
 			const reqId = ++playRequestId;
 			await initializeStore();
 			if (!engine || reqId !== playRequestId) return;
 
 			const updatedQueue = [...tracks];
 			const target = tracks[startIndex];
+			if (!target) return;
 
 			try {
-				const targetWithUrl = await buildTrackWithUrl(target);
+				const targetWithUrl = await buildTrackWithUrl(
+					target,
+					undefined,
+					false,
+					undefined,
+					preferredProvider
+				);
 				if (reqId !== playRequestId) return;
 				updatedQueue[startIndex] = targetWithUrl;
 			} catch (e) {

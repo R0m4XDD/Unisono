@@ -31,7 +31,7 @@ function playPetSample(urls: string[], volume: number, rateMin = 0.96, rateMax =
 import { Heart, SkipForward, FileText, Gamepad2, Eye } from 'lucide-react';
 import usePlayerStore from '../store/playerStore';
 import { playerEngine } from '../audio/PlayerEngine';
-import { usePetStore } from '../store/petStore';
+import { usePetStore, isSputnikTrack } from '../store/petStore';
 import { unisono } from '../unisono';
 import type { UnifiedTrack } from '@shared/types';
 import { cn } from '../lib/utils';
@@ -1147,11 +1147,25 @@ export function CompanionPet() {
 	const currentTrack = usePlayerStore(s => s.currentTrack);
 	const isPlaying = usePlayerStore(s => s.isPlaying);
 	const nextTrack = usePlayerStore(s => s.nextTrack);
+	const isSputnikClown = isSputnikTrack(currentTrack);
+	const prevSputnikRef = useRef(false);
 	const [frameTick, setFrameTick] = useState(0);
 	const [bounceActive, setBounceActive] = useState(false);
 	const [hovered, setHovered] = useState(false);
 	const [likedNow, setLikedNow] = useState(false);
 	const lastClickRef = useRef<number>(0);
+
+	useEffect(() => {
+		if (isSputnikClown && !prevSputnikRef.current && enabled && !isHiding) {
+			const lines = [
+				'Хонк-хонк 🤡 Врубил sputn1k — надеваю грим шута!',
+				'Режим шута активирован 🤡 Качаем под sputn1k!',
+				'They are laughing at me... но грим сидит идеально 🤡',
+			];
+			setReply(lines[Math.floor(Math.random() * lines.length)]);
+		}
+		prevSputnikRef.current = isSputnikClown;
+	}, [isSputnikClown, enabled, isHiding, setReply]);
 
 	useEffect(() => {
 		if (!localStorage.getItem('__unisono_pet_pos_v2')) {
@@ -1291,6 +1305,16 @@ export function CompanionPet() {
 
 		setBounceActive(true);
 		setTimeout(() => setBounceActive(false), 450);
+		if (isSputnikClown) {
+			const clownLines = [
+				`Хонк-хонк 🤡 Под «${currentTrack?.title ?? 'sputn1k'}» все мы немного шуты!`,
+				'Бубенчики звенят в такт басу sputn1k 🤡',
+				'Не смейся над моим носом — я в образе!',
+				'Цирк уехал, а лучший питомец в гриме остался 🤡',
+			];
+			setReply(clownLines[Math.floor(Math.random() * clownLines.length)]);
+			return;
+		}
 		const lines = isPlaying
 			? [
 					`Вайб от «${currentTrack?.title ?? 'трека'}» — топ!`,
@@ -1354,6 +1378,7 @@ export function CompanionPet() {
 		isHiding,
 		revealFromHiding,
 		handleLikeTrack,
+		isSputnikClown,
 		isPlaying,
 		currentTrack?.title,
 		resolvedSpecies,
@@ -2166,6 +2191,211 @@ export function CompanionPet() {
 									<rect x="24" y="11" width="2" height="4" fill="rgb(var(--accent, 139 92 246))" />
 								</svg>
 							)}
+
+							{/* Специальный клоунский грим и шутовской колпак на треках sputn1k / Спутник */}
+							{isSputnikClown &&
+								!isHiding &&
+								(() => {
+									const effectiveState: PetAnimState =
+										petAnimState === 'idle' && showZzz ? 'sleep' : petAnimState;
+									const bellShift = frameTick % 2 === 0 ? 0 : 1;
+
+									// Точные координаты лица/головы/шеи для каждого вида питомца (32x32 сетка)
+									type ClownAnchor = {
+										hatY: number;
+										eyeY: number;
+										leftEyeX: number;
+										rightEyeX: number;
+										noseX: number;
+										noseY: number;
+										collarY: number;
+										collarX: number;
+										collarW: number;
+									};
+									const getClownAnchor = (): ClownAnchor => {
+										if (resolvedSpecies === 'uni') {
+											if (effectiveState === 'sleep') {
+												return {
+													hatY: 7,
+													eyeY: 20,
+													leftEyeX: 12,
+													rightEyeX: 19,
+													noseX: 15,
+													noseY: 21,
+													collarY: 25,
+													collarX: 10,
+													collarW: 12,
+												};
+											}
+											return {
+												hatY: 3,
+												eyeY: 16,
+												leftEyeX: 12,
+												rightEyeX: 19,
+												noseX: 15,
+												noseY: 18,
+												collarY: 23,
+												collarX: 10,
+												collarW: 12,
+											};
+										}
+										if (resolvedSpecies === 'knopa' && effectiveState === 'petted') {
+											return {
+												hatY: 8,
+												eyeY: 20,
+												leftEyeX: 8,
+												rightEyeX: 13,
+												noseX: 10,
+												noseY: 21,
+												collarY: 24,
+												collarX: 7,
+												collarW: 8,
+											};
+										}
+										if (
+											(resolvedSpecies === 'cat' ||
+												resolvedSpecies === 'amur' ||
+												resolvedSpecies === 'knopa') &&
+											effectiveState === 'sleep'
+										) {
+											return {
+												hatY: 7,
+												eyeY: 19,
+												leftEyeX: 10,
+												rightEyeX: 16,
+												noseX: 12,
+												noseY: 20,
+												collarY: 24,
+												collarX: 8,
+												collarW: 11,
+											};
+										}
+										if (resolvedSpecies === 'bunny') {
+											return {
+												hatY: 2,
+												eyeY: 15,
+												leftEyeX: 12,
+												rightEyeX: 19,
+												noseX: 15,
+												noseY: 16,
+												collarY: 19,
+												collarX: 10,
+												collarW: 12,
+											};
+										}
+										if (resolvedSpecies === 'dog') {
+											return {
+												hatY: 2,
+												eyeY: 14,
+												leftEyeX: 11,
+												rightEyeX: 20,
+												noseX: 15,
+												noseY: 16,
+												collarY: 20,
+												collarX: 10,
+												collarW: 12,
+											};
+										}
+										if (resolvedSpecies === 'spider') {
+											return {
+												hatY: 5,
+												eyeY: 16,
+												leftEyeX: 12,
+												rightEyeX: 19,
+												noseX: 15,
+												noseY: 18,
+												collarY: 21,
+												collarX: 11,
+												collarW: 10,
+											};
+										}
+										// cat, amur, knopa, custom (стандартная стойка)
+										return {
+											hatY: 1,
+											eyeY: 14,
+											leftEyeX: 11,
+											rightEyeX: 20,
+											noseX: 15,
+											noseY: 15,
+											collarY: 19,
+											collarX: 9,
+											collarW: 14,
+										};
+									};
+
+									const ca = getClownAnchor();
+									return (
+										<svg
+											width={76}
+											height={76}
+											viewBox="0 0 32 32"
+											shapeRendering="crispEdges"
+											className="pointer-events-none absolute inset-0 z-20"
+											aria-hidden="true"
+										>
+											{/* Двухцветный шутовской колпак с бубенчиками */}
+											<g transform={`translate(0, ${ca.hatY})`}>
+												{/* Ободок колпака */}
+												<rect x="10" y="5" width="12" height="2" fill="#18181b" />
+												<rect x="11" y="5" width="5" height="1" fill="#ef4444" />
+												<rect x="16" y="5" width="5" height="1" fill="#7c3aed" />
+												{/* Левый красный рожок */}
+												<rect x="11" y="3" width="4" height="2" fill="#ef4444" />
+												<rect x="9" y="2" width="4" height="2" fill="#dc2626" />
+												<rect x="7" y={2 + bellShift} width="2" height="2" fill="#ef4444" />
+												<rect x="6" y={3 + bellShift} width="2" height="2" fill="#facc15" />
+												{/* Правый фиолетовый рожок */}
+												<rect x="17" y="3" width="4" height="2" fill="#7c3aed" />
+												<rect x="19" y="2" width="4" height="2" fill="#6d28d9" />
+												<rect x="23" y={2 + (1 - bellShift)} width="2" height="2" fill="#7c3aed" />
+												<rect x="24" y={3 + (1 - bellShift)} width="2" height="2" fill="#facc15" />
+												{/* Центральный зубчик */}
+												<rect x="15" y="2" width="2" height="3" fill="#f8fafc" />
+												<rect x="15" y="1" width="2" height="1" fill="#facc15" />
+											</g>
+
+											{/* Клоунский грим: вертикальные ромбики/слёзки у глаз */}
+											<rect x={ca.leftEyeX} y={ca.eyeY - 2} width="1" height="1" fill="#18181b" />
+											<rect x={ca.leftEyeX} y={ca.eyeY + 2} width="1" height="2" fill="#dc2626" />
+											<rect x={ca.rightEyeX} y={ca.eyeY - 2} width="1" height="1" fill="#18181b" />
+											<rect x={ca.rightEyeX} y={ca.eyeY + 2} width="1" height="2" fill="#dc2626" />
+
+											{/* Яркий красный глянцевый нос клоуна */}
+											<rect x={ca.noseX} y={ca.noseY} width="2" height="2" fill="#ef4444" />
+											<rect x={ca.noseX} y={ca.noseY} width="1" height="1" fill="#fecaca" />
+
+											{/* Белый шутовской воротник-жабо с красными и золотыми точками */}
+											<rect
+												x={ca.collarX}
+												y={ca.collarY}
+												width={ca.collarW}
+												height="2"
+												fill="#f8fafc"
+											/>
+											<rect
+												x={ca.collarX + 1}
+												y={ca.collarY + 1}
+												width="2"
+												height="1"
+												fill="#ef4444"
+											/>
+											<rect
+												x={ca.collarX + Math.floor(ca.collarW / 2) - 1}
+												y={ca.collarY + 1}
+												width="2"
+												height="1"
+												fill="#facc15"
+											/>
+											<rect
+												x={ca.collarX + ca.collarW - 3}
+												y={ca.collarY + 1}
+												width="2"
+												height="1"
+												fill="#7c3aed"
+											/>
+										</svg>
+									);
+								})()}
 
 							{/* Прокачиваемые пиксельные аксессуары питомца с точной привязкой к спрайту */}
 							{(() => {

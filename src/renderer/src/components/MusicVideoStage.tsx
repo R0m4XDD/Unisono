@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Film, Loader2, Maximize2, Music2, VolumeX, X } from 'lucide-react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { Film, Loader2, Maximize2, Music2, RotateCcw, VolumeX, X } from 'lucide-react';
 import { unisono, MusicVideoResult } from '../unisono';
 import { cn } from '../lib/utils';
 
@@ -12,31 +12,52 @@ export interface MusicVideoStageProps {
 	onExpandFocus?: () => void;
 }
 
-// Module-level cache keyed by track.id so toggling between modal and Focus never re-fetches
-const mvCache = new Map<string, MusicVideoResult | null>();
+// Module-level cache keyed by track.id so toggling between modal and Focus never re-fetches.
+// Negative ("not found") entries expire after 25s so transient network/probe glitches never stick.
+const MV_POSITIVE_TTL_MS = 25 * 60 * 1000;
+const MV_NEGATIVE_TTL_MS = 25 * 1000;
+const mvCache = new Map<string, { value: MusicVideoResult | null; expiresAt: number }>();
 const mvInFlight = new Map<string, Promise<MusicVideoResult | null>>();
+
+function getCachedMv(trackId: string): { hit: boolean; value: MusicVideoResult | null } {
+	const entry = mvCache.get(trackId);
+	if (!entry) return { hit: false, value: null };
+	if (entry.expiresAt <= Date.now()) {
+		mvCache.delete(trackId);
+		return { hit: false, value: null };
+	}
+	return { hit: true, value: entry.value };
+}
 
 function fetchMusicVideoCached(
 	trackId: string,
 	title: string,
-	artist: string
+	artist: string,
+	forceRefresh = false
 ): Promise<MusicVideoResult | null> {
-	if (mvCache.has(trackId)) {
-		return Promise.resolve(mvCache.get(trackId) ?? null);
+	if (forceRefresh) {
+		mvCache.delete(trackId);
+		mvInFlight.delete(trackId);
+	} else {
+		const cached = getCachedMv(trackId);
+		if (cached.hit) {
+			return Promise.resolve(cached.value);
+		}
+		const existing = mvInFlight.get(trackId);
+		if (existing) return existing;
 	}
-	const existing = mvInFlight.get(trackId);
-	if (existing) return existing;
 
 	const req = unisono.providers
-		.findMusicVideo(title, artist)
+		.findMusicVideo(title, artist, forceRefresh)
 		.then(result => {
-			mvCache.set(trackId, result ?? null);
-			return result ?? null;
+			const value = result ?? null;
+			mvCache.set(trackId, {
+				value,
+				expiresAt: Date.now() + (value ? MV_POSITIVE_TTL_MS : MV_NEGATIVE_TTL_MS),
+			});
+			return value;
 		})
-		.catch(() => {
-			mvCache.set(trackId, null);
-			return null;
-		})
+		.catch(() => null)
 		.finally(() => {
 			mvInFlight.delete(trackId);
 		});
@@ -58,16 +79,22 @@ export function MusicVideoStage({
 	const trackArtist = track?.artist ?? '';
 	const trackArtwork = track?.artwork;
 
-	const [mv, setMv] = useState<MusicVideoResult | null>(() =>
-		trackId && mvCache.has(trackId) ? (mvCache.get(trackId) ?? null) : null
+	const [mv, setMv] = useState<MusicVideoResult | null>(() => {
+		if (!trackId) return null;
+		const cached = getCachedMv(trackId);
+		return cached.hit ? cached.value : null;
+	});
+	const [loading, setLoading] = useState<boolean>(() =>
+		Boolean(trackId && !getCachedMv(trackId).hit)
 	);
-	const [loading, setLoading] = useState<boolean>(() => Boolean(trackId && !mvCache.has(trackId)));
 	const [videoError, setVideoError] = useState<boolean>(false);
 	const [videoReady, setVideoReady] = useState<boolean>(false);
+	const [streamVersion, setStreamVersion] = useState<number>(0);
 
 	const videoRef = useRef<HTMLVideoElement | null>(null);
 	const isPlayingRef = useRef<boolean>(isPlaying);
 	const currentTimeRef = useRef<number>(currentTime);
+	const autoRetryUsedRef = useRef<boolean>(false);
 
 	isPlayingRef.current = isPlaying;
 	currentTimeRef.current = currentTime;
@@ -75,6 +102,7 @@ export function MusicVideoStage({
 	useEffect(() => {
 		setVideoError(false);
 		setVideoReady(false);
+		autoRetryUsedRef.current = false;
 
 		if (!trackId || !trackTitle) {
 			setMv(null);
@@ -82,8 +110,9 @@ export function MusicVideoStage({
 			return;
 		}
 
-		if (mvCache.has(trackId)) {
-			setMv(mvCache.get(trackId) ?? null);
+		const cached = getCachedMv(trackId);
+		if (cached.hit) {
+			setMv(cached.value);
 			setLoading(false);
 			return;
 		}
@@ -92,7 +121,7 @@ export function MusicVideoStage({
 		setMv(null);
 		setLoading(true);
 
-		fetchMusicVideoCached(trackId, trackTitle, trackArtist).then(result => {
+		fetchMusicVideoCached(trackId, trackTitle, trackArtist, false).then(result => {
 			if (!cancelled) {
 				setMv(result);
 				setLoading(false);
@@ -104,6 +133,42 @@ export function MusicVideoStage({
 		};
 	}, [trackId, trackTitle, trackArtist]);
 
+	const handleReloadStream = useCallback(() => {
+		if (!trackId || !trackTitle) return;
+		setVideoError(false);
+		setVideoReady(false);
+		setLoading(true);
+		void fetchMusicVideoCached(trackId, trackTitle, trackArtist, true).then(result => {
+			setMv(result);
+			setStreamVersion(v => v + 1);
+			setLoading(false);
+			if (!result) {
+				setVideoError(true);
+			}
+		});
+	}, [trackId, trackTitle, trackArtist]);
+
+	const handleVideoError = useCallback(() => {
+		if (!autoRetryUsedRef.current && trackId && trackTitle) {
+			autoRetryUsedRef.current = true;
+			console.warn(
+				`[MusicVideoStage] Video playback error for "${trackTitle}", refreshing stream URL...`
+			);
+			setVideoReady(false);
+			void fetchMusicVideoCached(trackId, trackTitle, trackArtist, true).then(result => {
+				if (result) {
+					setMv(result);
+					setStreamVersion(v => v + 1);
+					setVideoError(false);
+				} else {
+					setVideoError(true);
+				}
+			});
+			return;
+		}
+		setVideoError(true);
+	}, [trackId, trackTitle, trackArtist]);
+
 	const syncVideoPlayback = (
 		video: HTMLVideoElement,
 		targetTime: number,
@@ -112,8 +177,8 @@ export function MusicVideoStage({
 		const dur = video.duration;
 		const hasValidDur = Number.isFinite(dur) && dur > 0;
 
-		if (video.readyState >= 1 && hasValidDur && targetTime < dur) {
-			if (Math.abs(video.currentTime - targetTime) > 0.75) {
+		if (video.readyState >= 1 && !video.seeking && hasValidDur && targetTime < dur) {
+			if (Math.abs(video.currentTime - targetTime) > 1.25) {
 				try {
 					video.currentTime = Math.max(0, targetTime);
 				} catch {
@@ -171,7 +236,7 @@ export function MusicVideoStage({
 			{mv && !videoError && (
 				<video
 					ref={videoRef}
-					key={mv.videoId}
+					key={`${mv.videoId}-${streamVersion}`}
 					src={mv.streamUrl}
 					poster={mv.thumbnail || trackArtwork}
 					muted
@@ -179,7 +244,7 @@ export function MusicVideoStage({
 					preload="auto"
 					onLoadedMetadata={handleVideoMetadata}
 					onCanPlay={handleVideoMetadata}
-					onError={() => setVideoError(true)}
+					onError={handleVideoError}
 					className={cn(
 						'relative z-10 w-full h-full object-cover transition-opacity duration-500',
 						videoReady ? 'opacity-100' : 'opacity-65'
@@ -256,7 +321,9 @@ export function MusicVideoStage({
 					</div>
 					<div className="space-y-1 max-w-md">
 						<p className="text-sm sm:text-base font-semibold text-foreground">
-							Официальный клип для этого трека не найден
+							{mv && videoError
+								? 'Не удалось загрузить видеопоток клипа'
+								: 'Официальный клип для этого трека не найден'}
 						</p>
 						{track && (
 							<p className="text-xs text-muted-foreground truncate">
@@ -264,6 +331,16 @@ export function MusicVideoStage({
 							</p>
 						)}
 					</div>
+					{track && (
+						<button
+							type="button"
+							onClick={handleReloadStream}
+							className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-card/85 hover:bg-card border border-border/60 text-xs font-medium text-foreground transition-colors"
+						>
+							<RotateCcw size={13} className="text-accent" />
+							<span>Повторить</span>
+						</button>
+					)}
 				</div>
 			)}
 

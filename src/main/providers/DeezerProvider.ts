@@ -172,9 +172,9 @@ export class DeezerProvider implements MusicProvider {
 	private pendingStreams: Map<string, Promise<string>> = new Map();
 	private searchCache: Map<string, { tracks: UnifiedTrack[]; expiresAt: number }> = new Map();
 
-	constructor() {
-		this.ytMusic = new YouTubeMusicProvider();
-		this.soundCloud = new SoundCloudProvider();
+	constructor(ytMusic?: YouTubeMusicProvider, soundCloud?: SoundCloudProvider) {
+		this.ytMusic = ytMusic ?? new YouTubeMusicProvider();
+		this.soundCloud = soundCloud ?? new SoundCloudProvider(this.ytMusic);
 		onNetworkProxyChanged(() => {
 			this.streamCache.clear();
 		});

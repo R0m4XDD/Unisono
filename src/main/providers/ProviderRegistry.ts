@@ -278,22 +278,30 @@ export class ProviderRegistry {
 		}
 	}
 
-	async findMusicVideo(title: string, artist: string): Promise<MusicVideoResult | null> {
+	async findMusicVideo(
+		title: string,
+		artist: string,
+		forceRefresh = false
+	): Promise<MusicVideoResult | null> {
 		const provider = this.providers.get('ytmusic') as
 			| (MusicProvider & {
-					findMusicVideo?: (t: string, a: string) => Promise<MusicVideoResult | null>;
+					findMusicVideo?: (
+						t: string,
+						a: string,
+						refresh?: boolean
+					) => Promise<MusicVideoResult | null>;
 			  })
 			| undefined;
 
 		if (provider?.findMusicVideo) {
-			return provider.findMusicVideo(title, artist);
+			return provider.findMusicVideo(title, artist, forceRefresh);
 		}
 
 		try {
 			const { YouTubeMusicProvider } = await import('./YouTubeMusicProvider');
 			const yt = new YouTubeMusicProvider();
 			this.register(yt);
-			return yt.findMusicVideo(title, artist);
+			return yt.findMusicVideo(title, artist, forceRefresh);
 		} catch (error) {
 			console.warn('[ProviderRegistry] findMusicVideo failed:', error);
 			return null;
@@ -449,8 +457,8 @@ export class ProviderRegistry {
 
 		ipcMain.handle(
 			'unisono:providers:findMusicVideo',
-			async (_event, title: string, artist: string) => {
-				return this.findMusicVideo(title, artist);
+			async (_event, title: string, artist: string, forceRefresh?: boolean) => {
+				return this.findMusicVideo(title, artist, Boolean(forceRefresh));
 			}
 		);
 
@@ -553,19 +561,32 @@ export function getProviderRegistry(): ProviderRegistry {
 	if (!registryInstance) {
 		registryInstance = new ProviderRegistry();
 		registryInstance.register(new LocalProvider());
-		// Провайдеры импортируются лениво для избежания circular dependencies
-		import('./YouTubeMusicProvider').then(({ YouTubeMusicProvider }) => {
-			registryInstance!.register(new YouTubeMusicProvider());
-		});
-		import('./DeezerProvider').then(({ DeezerProvider }) => {
-			registryInstance!.register(new DeezerProvider());
-		});
-		import('./SoundCloudProvider').then(({ SoundCloudProvider }) => {
-			registryInstance!.register(new SoundCloudProvider());
-		});
-		import('./SpotifyProvider').then(({ SpotifyProvider }) => {
-			registryInstance!.register(new SpotifyProvider());
-		});
+		// Share single YouTubeMusicProvider & SoundCloudProvider across all providers so a single
+		// healthy Ytdl visitor session & SoundCloud client_id serves YT Music, Spotify, and Deezer!
+		void Promise.all([
+			import('./YouTubeMusicProvider'),
+			import('./SoundCloudProvider'),
+			import('./DeezerProvider'),
+			import('./SpotifyProvider'),
+		])
+			.then(
+				([
+					{ YouTubeMusicProvider },
+					{ SoundCloudProvider },
+					{ DeezerProvider },
+					{ SpotifyProvider },
+				]) => {
+					const ytMusic = new YouTubeMusicProvider();
+					const soundCloud = new SoundCloudProvider(ytMusic);
+					registryInstance!.register(ytMusic);
+					registryInstance!.register(soundCloud);
+					registryInstance!.register(new DeezerProvider(ytMusic, soundCloud));
+					registryInstance!.register(new SpotifyProvider(ytMusic, soundCloud));
+				}
+			)
+			.catch(err => {
+				console.error('[ProviderRegistry] Failed to initialize online providers:', err);
+			});
 	}
 	return registryInstance;
 }

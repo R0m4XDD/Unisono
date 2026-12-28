@@ -140,14 +140,23 @@ export class YouTubeMusicProvider implements MusicProvider {
 			requestTimeout: 10000,
 			...options,
 		};
-		this.ytdl = new Ytdl({
-			fetch: (input, init) => globalThis.fetch(input, init),
-			timeoutMs: 8000,
-		});
+		this.ytdl = this.createYtdlInstance();
 		onNetworkProxyChanged(() => {
 			this.cache.clear();
 			this.mvCache.clear();
+			this.rotateYtdlSession();
 		});
+	}
+
+	private createYtdlInstance(): Ytdl {
+		return new Ytdl({
+			fetch: (input, init) => globalThis.fetch(input, init),
+			timeoutMs: 8000,
+		});
+	}
+
+	private rotateYtdlSession(): void {
+		this.ytdl = this.createYtdlInstance();
 	}
 
 	async getStatus(): Promise<ProviderStatus> {
@@ -222,7 +231,11 @@ export class YouTubeMusicProvider implements MusicProvider {
 			.trim();
 	}
 
-	async findMusicVideo(title: string, artist: string): Promise<MusicVideoResult | null> {
+	async findMusicVideo(
+		title: string,
+		artist: string,
+		forceRefresh = false
+	): Promise<MusicVideoResult | null> {
 		const cleanTitle = cleanTrackTitleForMv(title);
 		const allArtistNames = artist
 			.split(/,|&|\bfeat\.?\b|\bft\.?\b|\bx\b/i)
@@ -234,14 +247,19 @@ export class YouTubeMusicProvider implements MusicProvider {
 		const cacheKey = `${normalizeMvText(cleanArtist)}::${normalizeMvText(cleanTitle)}`;
 		const now = Date.now();
 
-		const cached = this.mvCache.get(cacheKey);
-		if (cached && cached.expiresAt > now) {
-			return cached.result;
-		}
+		if (forceRefresh) {
+			this.mvCache.delete(cacheKey);
+			this.pendingMvRequests.delete(cacheKey);
+		} else {
+			const cached = this.mvCache.get(cacheKey);
+			if (cached && cached.expiresAt > now) {
+				return cached.result;
+			}
 
-		const pending = this.pendingMvRequests.get(cacheKey);
-		if (pending) {
-			return pending;
+			const pending = this.pendingMvRequests.get(cacheKey);
+			if (pending) {
+				return pending;
+			}
 		}
 
 		const promise = Promise.race([
@@ -251,7 +269,7 @@ export class YouTubeMusicProvider implements MusicProvider {
 				cleanArtist,
 				allArtistNames.length > 0 ? allArtistNames : [cleanArtist]
 			),
-			new Promise<MusicVideoResult | null>(resolve => setTimeout(() => resolve(null), 15000)),
+			new Promise<MusicVideoResult | null>(resolve => setTimeout(() => resolve(null), 18000)),
 		]);
 
 		this.pendingMvRequests.set(cacheKey, promise);
@@ -535,27 +553,49 @@ export class YouTubeMusicProvider implements MusicProvider {
 		}
 
 		// Require high confidence so only real music videos / official channel clips play
-		const winner = pool.find(c => c.score >= 45);
-		if (!winner) return null;
+		const eligible = pool.filter(c => c.score >= 45).slice(0, 2);
+		if (eligible.length === 0) return null;
 
-		try {
-			const info = await this.ytdl.getInfo(winner.id);
-			const chosen = pickBestVideoFormat((info.formats ?? []) as unknown as YtdlVideoFormatLike[]);
-			if (!chosen?.url) return null;
+		for (const winner of eligible) {
+			for (let sessionAttempt = 0; sessionAttempt < 4; sessionAttempt++) {
+				if (sessionAttempt > 0) {
+					this.rotateYtdlSession();
+				}
+				try {
+					const info = await this.ytdl.getInfo(winner.id);
+					const chosen = pickBestVideoFormat(
+						(info.formats ?? []) as unknown as YtdlVideoFormatLike[]
+					);
+					if (!chosen?.url) break;
 
-			const streamUrl = await getProxyUrl(chosen.url);
-			return {
-				videoId: winner.id,
-				title: winner.title,
-				channel: winner.channel,
-				duration: winner.duration,
-				thumbnail: winner.thumbnail,
-				streamUrl,
-			};
-		} catch (err) {
-			console.warn(`[YouTubeMusicProvider] Failed to resolve video stream for ${winner.id}:`, err);
-			return null;
+					const alive = await probeStreamUrl(chosen.url, 2200);
+					if (!alive) {
+						console.warn(
+							`[YouTubeMusicProvider] MV stream probe rejected for ${winner.id} (session ${sessionAttempt + 1}/4), rotating session...`
+						);
+						continue;
+					}
+
+					// Video streams bypass the 512KB audio chunk buffer so large clips never stall or exhaust RAM
+					const streamUrl = await getProxyUrl(chosen.url, { direct: true });
+					return {
+						videoId: winner.id,
+						title: winner.title,
+						channel: winner.channel,
+						duration: winner.duration,
+						thumbnail: winner.thumbnail,
+						streamUrl,
+					};
+				} catch (err) {
+					console.warn(
+						`[YouTubeMusicProvider] Failed to resolve video stream for ${winner.id} (session ${sessionAttempt + 1}/4):`,
+						err
+					);
+				}
+			}
 		}
+
+		return null;
 	}
 
 	async getRelated(trackId: string): Promise<UnifiedTrack[]> {
@@ -693,7 +733,7 @@ export class YouTubeMusicProvider implements MusicProvider {
 		const promise = Promise.race([
 			this.fetchStream(trackId, forceRefresh),
 			new Promise<string>((_, reject) =>
-				setTimeout(() => reject(new Error(`YouTube stream timeout for ${trackId}`)), 9500)
+				setTimeout(() => reject(new Error(`YouTube stream timeout for ${trackId}`)), 15000)
 			),
 		]);
 		this.pendingRequests.set(trackId, promise);
@@ -793,65 +833,79 @@ export class YouTubeMusicProvider implements MusicProvider {
 			`[YouTubeMusicProvider] fetchStream called for trackId: ${trackId}${preferAltFormat ? ' (altFormat)' : ''}`
 		);
 
-		const candidates: Array<{ url: string; mimeType: string; label: string }> = [];
-		const seenUrls = new Set<string>();
-		const pushCandidate = (url?: string, mimeType?: string, label = 'ytdl'): void => {
-			if (!url || seenUrls.has(url)) return;
-			seenUrls.add(url);
-			candidates.push({ url, mimeType: mimeType || 'audio', label });
-		};
-
-		try {
-			const info = await this.ytdl.getInfo(trackId);
-			const nonHlsFormats = info.formats.filter(f => f && f.url && !f.isHLS);
-			const formatPool = nonHlsFormats.length > 0 ? nonHlsFormats : info.formats;
-
-			const bestMp4Audio = formatPool
-				.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/mp4'))
-				.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0];
-			const bestWebmAudio = formatPool
-				.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/webm'))
-				.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0];
-
-			const highestAudio = chooseFormat(formatPool, {
-				quality: Quality.HighestAudio,
-				filter: { hasAudio: true, hasVideo: false },
-			});
-			const anyAudio = chooseFormat(formatPool, {
-				quality: Quality.HighestAudio,
-				filter: { hasAudio: true },
-			});
-
-			if (preferAltFormat) {
-				pushCandidate(bestWebmAudio?.url, bestWebmAudio?.mimeType, 'ytdl-webm');
-				pushCandidate(bestMp4Audio?.url, bestMp4Audio?.mimeType, 'ytdl-mp4');
-			} else {
-				pushCandidate(highestAudio?.url, highestAudio?.mimeType, 'ytdl-best');
-				pushCandidate(bestMp4Audio?.url, bestMp4Audio?.mimeType, 'ytdl-mp4');
-				pushCandidate(bestWebmAudio?.url, bestWebmAudio?.mimeType, 'ytdl-webm');
+		// YouTube A/B-buckets ~35% of anonymous Ytdl visitor sessions into 403 PO-token rejections.
+		// Once we land on a clean Ytdl session, it stays healthy (100% 206) for all subsequent tracks.
+		const maxSessionAttempts = 5;
+		for (let sessionAttempt = 0; sessionAttempt < maxSessionAttempts; sessionAttempt++) {
+			if (sessionAttempt > 0) {
+				this.rotateYtdlSession();
 			}
-			pushCandidate(anyAudio?.url, anyAudio?.mimeType, 'ytdl-any');
-		} catch (ytdlErr) {
-			console.warn(
-				`[YouTubeMusicProvider] ytdl.getInfo failed for ${trackId}, trying IOS fallback:`,
-				ytdlErr
-			);
-		}
 
-		// Проверяем до 2 разных кандидатов из ytdl живым probe (bytes=0-1), чтобы не отдавать 403 в плеер
-		for (const cand of candidates.slice(0, 2)) {
-			const alive = await probeStreamUrl(cand.url, 1800);
-			if (alive) {
-				console.log(
-					`[YouTubeMusicProvider] Got verified stream URL (${cand.label}) for ${trackId} (${cand.mimeType})`
+			const candidates: Array<{ url: string; mimeType: string; label: string }> = [];
+			const seenUrls = new Set<string>();
+			const pushCandidate = (url?: string, mimeType?: string, label = 'ytdl'): void => {
+				if (!url || seenUrls.has(url)) return;
+				seenUrls.add(url);
+				candidates.push({ url, mimeType: mimeType || 'audio', label });
+			};
+
+			try {
+				const info = await this.ytdl.getInfo(trackId);
+				const nonHlsFormats = info.formats.filter(f => f && f.url && !f.isHLS);
+				const formatPool = nonHlsFormats.length > 0 ? nonHlsFormats : info.formats;
+
+				const bestMp4Audio = formatPool
+					.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/mp4'))
+					.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0];
+				const bestWebmAudio = formatPool
+					.filter(f => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/webm'))
+					.sort((a, b) => (b.audioBitrate ?? 0) - (a.audioBitrate ?? 0))[0];
+
+				const highestAudio = chooseFormat(formatPool, {
+					quality: Quality.HighestAudio,
+					filter: { hasAudio: true, hasVideo: false },
+				});
+				const anyAudio = chooseFormat(formatPool, {
+					quality: Quality.HighestAudio,
+					filter: { hasAudio: true },
+				});
+
+				if (preferAltFormat) {
+					pushCandidate(bestWebmAudio?.url, bestWebmAudio?.mimeType, 'ytdl-webm');
+					pushCandidate(bestMp4Audio?.url, bestMp4Audio?.mimeType, 'ytdl-mp4');
+				} else {
+					pushCandidate(highestAudio?.url, highestAudio?.mimeType, 'ytdl-best');
+					pushCandidate(bestMp4Audio?.url, bestMp4Audio?.mimeType, 'ytdl-mp4');
+					pushCandidate(bestWebmAudio?.url, bestWebmAudio?.mimeType, 'ytdl-webm');
+				}
+				pushCandidate(anyAudio?.url, anyAudio?.mimeType, 'ytdl-any');
+			} catch (ytdlErr) {
+				console.warn(
+					`[YouTubeMusicProvider] ytdl.getInfo failed for ${trackId} (session ${sessionAttempt + 1}/${maxSessionAttempts}):`,
+					ytdlErr
 				);
-				const proxyUrl = await getProxyUrl(cand.url);
-				console.log(`[YouTubeMusicProvider] Returning proxy URL: ${proxyUrl.substring(0, 100)}...`);
-				return proxyUrl;
+				continue;
 			}
-			console.warn(
-				`[YouTubeMusicProvider] Stream probe rejected (${cand.label}) for ${trackId}, trying next...`
-			);
+
+			// On a flagged visitorData session every format returns 403, so probing 1 primary format
+			// (2 on the very first attempt) lets us rotate to a clean session in ~300ms instead of stalling.
+			const toCheck = sessionAttempt === 0 ? candidates.slice(0, 2) : candidates.slice(0, 1);
+			for (const cand of toCheck) {
+				const alive = await probeStreamUrl(cand.url, 2000);
+				if (alive) {
+					console.log(
+						`[YouTubeMusicProvider] Got verified stream URL (${cand.label}, session ${sessionAttempt + 1}) for ${trackId} (${cand.mimeType})`
+					);
+					const proxyUrl = await getProxyUrl(cand.url);
+					console.log(
+						`[YouTubeMusicProvider] Returning proxy URL: ${proxyUrl.substring(0, 100)}...`
+					);
+					return proxyUrl;
+				}
+				console.warn(
+					`[YouTubeMusicProvider] Stream probe rejected (${cand.label}, session ${sessionAttempt + 1}/${maxSessionAttempts}) for ${trackId}`
+				);
+			}
 		}
 
 		// Фолбэк: прямой Innertube IOS клиент (20.10.4)

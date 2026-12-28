@@ -194,6 +194,7 @@ export function SettingsPage() {
 		accessory: petAccessory,
 		setEnabled: setPetEnabled,
 		setSelectionMode: setPetSelectionMode,
+		rerollAutoSpecies: rerollPetAutoSpecies,
 		setSpecies: setPetSpecies,
 		setCustomPng: setPetCustomPng,
 		setCustomPngUrl: setPetCustomPngUrl,
@@ -1306,8 +1307,18 @@ export function SettingsPage() {
 											: 'border-border/70 bg-background/75 text-foreground/80 hover:text-foreground'
 									)}
 								>
-									Пусть питомец сам выберет меня (по музыке)
+									Авто по стилю музыки (1 раз по вкусу)
 								</button>
+								{petSelectionMode === 'auto' && (
+									<button
+										type="button"
+										onClick={() => rerollPetAutoSpecies()}
+										className="px-3 py-1.5 rounded-xl text-xs font-medium border border-border/70 bg-background/75 text-foreground/85 hover:text-foreground hover:border-accent/50 transition-colors"
+										title="Пересчитать питомца по твоей актуальной истории прослушиваний"
+									>
+										Перевыбрать по вкусу
+									</button>
+								)}
 								<button
 									type="button"
 									onClick={() => setPetSelectionMode('manual')}

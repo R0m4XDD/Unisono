@@ -403,10 +403,12 @@ function handleProxyRequest(req: http.IncomingMessage, res: http.ServerResponse)
 	}
 	let url = '';
 	let cacheKey: string | undefined;
+	let directMode = false;
 	if (rawPath.startsWith('stream?')) {
 		const searchParams = new URLSearchParams(rawPath.split('?')[1] || '');
 		url = searchParams.get('url') || '';
 		cacheKey = searchParams.get('key') || undefined;
+		directMode = searchParams.get('direct') === '1' || searchParams.get('video') === '1';
 	} else {
 		try {
 			url = decodeURIComponent(rawPath);
@@ -430,7 +432,13 @@ function handleProxyRequest(req: http.IncomingMessage, res: http.ServerResponse)
 		url.includes('unisono_preview=1') || url.includes('cdns-preview') || url.includes('dzcdn.net');
 	const isHls = url.toLowerCase().includes('.m3u8');
 
-	if (audioCache.isStreamingEnabled() && req.method === 'GET' && !isHls && !isPreview) {
+	if (
+		audioCache.isStreamingEnabled() &&
+		req.method === 'GET' &&
+		!isHls &&
+		!isPreview &&
+		!directMode
+	) {
 		progressiveStreamManager
 			.serve(req, res, url, cacheKey, {
 				buildHeaders: buildUpstreamHeaders,
@@ -508,9 +516,10 @@ export function isProxyRunning(): boolean {
 	return proxyState.isRunning;
 }
 
-export async function getProxyUrl(targetUrl: string): Promise<string> {
+export async function getProxyUrl(targetUrl: string, opts?: { direct?: boolean }): Promise<string> {
 	const port = await startStreamProxy();
-	return `http://127.0.0.1:${port}/stream?url=${encodeURIComponent(targetUrl)}`;
+	const suffix = opts?.direct ? '&direct=1' : '';
+	return `http://127.0.0.1:${port}/stream?url=${encodeURIComponent(targetUrl)}${suffix}`;
 }
 
 export async function getCacheProxyUrl(cacheKey: string): Promise<string> {
@@ -579,15 +588,24 @@ export async function probeStreamUrl(targetUrl: string, timeoutMs = 1800): Promi
 					return;
 				}
 
+				if (status < 200 || status >= 300) {
+					console.warn(
+						`[Proxy] probeStreamUrl rejected: status=${status} c=${parsedUrl.searchParams.get('c') || ''} host=${parsedUrl.hostname}`
+					);
+				}
 				finish(status >= 200 && status < 300);
 			});
 
 			probeReq.on('timeout', () => {
+				console.warn(`[Proxy] probeStreamUrl timeout (${timeoutMs}ms) host=${parsedUrl.hostname}`);
 				probeReq.destroy();
 				finish(false);
 			});
 
-			probeReq.on('error', () => {
+			probeReq.on('error', err => {
+				console.warn(
+					`[Proxy] probeStreamUrl error host=${parsedUrl.hostname}: ${err instanceof Error ? err.message : String(err)}`
+				);
 				finish(false);
 			});
 

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useListeningStatsStore } from './listeningStatsStore';
 
 export type PetSpecies = 'uni' | 'cat' | 'amur' | 'knopa' | 'bunny' | 'dog' | 'spider' | 'custom';
 export type PetSelectionMode = 'auto' | 'manual';
@@ -98,6 +99,7 @@ interface PersistedPetState {
 	selectionMode: PetSelectionMode;
 	selectedSpecies: PetSpecies;
 	resolvedSpecies: Exclude<PetSpecies, 'custom'> | 'custom';
+	autoLocked: boolean;
 	customPngName: string;
 	customPngExternalUrl: string;
 	firstLaunchDismissed: boolean;
@@ -110,6 +112,28 @@ interface PersistedPetState {
 	accessory: PetAccessory;
 }
 
+export const SPECIES_DISPLAY_NAMES: Record<Exclude<PetSpecies, 'custom'>, string> = {
+	uni: 'Уни',
+	cat: 'Котик',
+	amur: 'Амурчек',
+	knopa: 'Кнопка',
+	bunny: 'Зайчик',
+	dog: 'Собачка',
+	spider: 'Паучок',
+};
+
+const SPUTNIK_ARTIST_RE =
+	/(?:^|[\s,;&/()\-—–[\]«»"'])(sputn1k|sputnik|спутник)(?:$|[\s,;&/()\-—–[\]«»"'])/i;
+
+export function isSputnikTrack(hint?: { title?: string; artist?: string } | null): boolean {
+	if (!hint) return false;
+	const artist = (hint.artist ?? '').trim();
+	if (artist && SPUTNIK_ARTIST_RE.test(artist)) return true;
+	const title = (hint.title ?? '').trim();
+	if (title && /(?:^|\b)(sputn1k)\b/i.test(title)) return true;
+	return false;
+}
+
 const STORAGE_KEY = 'unisono-companion-pet-v1';
 const DB_NAME = 'unisono-pet-db';
 const STORE_NAME = 'sprites';
@@ -120,6 +144,7 @@ const DEFAULT_STATE: PersistedPetState = {
 	selectionMode: 'auto',
 	selectedSpecies: 'cat',
 	resolvedSpecies: 'cat',
+	autoLocked: false,
 	customPngName: '',
 	customPngExternalUrl: '',
 	firstLaunchDismissed: false,
@@ -185,6 +210,10 @@ function loadPetState(): PersistedPetState {
 					: DEFAULT_STATE.selectionMode,
 			selectedSpecies: parsed.selectedSpecies ?? DEFAULT_STATE.selectedSpecies,
 			resolvedSpecies: parsed.resolvedSpecies ?? DEFAULT_STATE.resolvedSpecies,
+			autoLocked:
+				typeof parsed.autoLocked === 'boolean'
+					? parsed.autoLocked
+					: Boolean(parsed.resolvedSpecies && parsed.firstLaunchDismissed),
 			customPngName: typeof parsed.customPngName === 'string' ? parsed.customPngName : '',
 			customPngExternalUrl:
 				typeof parsed.customPngExternalUrl === 'string' ? parsed.customPngExternalUrl : '',
@@ -302,11 +331,126 @@ export function pickSpeciesByMusic(hint?: TrackHint): Exclude<PetSpecies, 'custo
 	return pool[hash % pool.length];
 }
 
+export function pickSpeciesByListeningProfile(
+	history: Array<{ title?: string; artist?: string; album?: string }>,
+	fallbackHint?: TrackHint
+): Exclude<PetSpecies, 'custom'> {
+	const items = history.slice(0, 80).filter(h => Boolean(h?.title || h?.artist || h?.album));
+	if (items.length === 0 && fallbackHint && (fallbackHint.title || fallbackHint.artist)) {
+		return pickSpeciesByMusic(fallbackHint);
+	}
+	if (items.length === 0) {
+		return 'cat';
+	}
+
+	const scores: Record<Exclude<PetSpecies, 'custom'>, number> = {
+		uni: 0,
+		cat: 0,
+		amur: 0,
+		knopa: 0,
+		bunny: 0,
+		dog: 0,
+		spider: 0,
+	};
+
+	const rules: Array<{ species: Exclude<PetSpecies, 'custom'>; re: RegExp; weight: number }> = [
+		{
+			species: 'spider',
+			re: /onda andar|sputn1k|sputnik|спутник|witch|dark|night|shadow|phantom|noir|hollow|crypt|hex|abyss|void|grim|spider|goth|post-punk|emo|dead|ghost|demon|pain|scared|curse/i,
+			weight: 3,
+		},
+		{
+			species: 'dog',
+			re: /phonk|drift|bass|club|hard|fast|rage|hyper|rock|punk|metal|dance|party|rap|trap|drill|hip-hop|hip hop|workout|metalcore|nu metal|bark|dog/i,
+			weight: 3,
+		},
+		{
+			species: 'bunny',
+			re: /chill|lofi|lo-fi|ambient|sleep|dream|soft|piano|acoustic|calm|rain|relax|jazz|soul|ballad|lullaby|indie|folk|bunny|rabbit/i,
+			weight: 3,
+		},
+		{
+			species: 'amur',
+			re: /ado|yoasobi|anime|ost|j-pop|jpop|k-pop|kpop|opening|vocaloid|flow|bright|star|pop|summer|sun|sakura|tokyo|neon/i,
+			weight: 3,
+		},
+		{
+			species: 'knopa',
+			re: /midnight|moon|velvet|black|noir|sad|cry|lonely|melanchol|ночь|тень|дожд|груст|луна|котик|кис|тиш/i,
+			weight: 2.5,
+		},
+		{
+			species: 'uni',
+			re: /synth|electro|techno|house|trance|dnb|drum and bass|dubstep|cyberpunk|wave|retrowave|synthwave|future|glitch|edm|remix|instrumental/i,
+			weight: 2.5,
+		},
+		{
+			species: 'cat',
+			re: /love|heart|warm|sweet|vibe|r&b|rnb|groove|funk|cat|kitty|meow|песн|любов|тепл|вайб/i,
+			weight: 2,
+		},
+	];
+
+	let combinedText = '';
+	for (const item of items) {
+		const text = `${item.title ?? ''} ${item.artist ?? ''} ${item.album ?? ''}`.toLowerCase();
+		combinedText += ` ${text}`;
+		for (const rule of rules) {
+			if (rule.re.test(text)) {
+				scores[rule.species] += rule.weight;
+			}
+		}
+	}
+
+	let bestSpecies: Exclude<PetSpecies, 'custom'> | null = null;
+	let bestScore = 0;
+	for (const [species, score] of Object.entries(scores) as Array<
+		[Exclude<PetSpecies, 'custom'>, number]
+	>) {
+		if (score > bestScore) {
+			bestScore = score;
+			bestSpecies = species;
+		}
+	}
+
+	if (bestSpecies && bestScore > 0) {
+		return bestSpecies;
+	}
+
+	// Deterministic fallback across overall listening profile
+	const pool: Exclude<PetSpecies, 'custom'>[] = [
+		'uni',
+		'cat',
+		'amur',
+		'knopa',
+		'bunny',
+		'dog',
+		'spider',
+	];
+	let hash = 0;
+	for (let i = 0; i < combinedText.length; i++) {
+		hash = (hash * 31 + combinedText.charCodeAt(i)) >>> 0;
+	}
+	return pool[hash % pool.length];
+}
+
+function getListeningProfileHistory(): Array<{ title?: string; artist?: string }> {
+	try {
+		return useListeningStatsStore
+			.getState()
+			.events.slice(0, 80)
+			.map(ev => ({ title: ev.title, artist: ev.artist }));
+	} catch {
+		return [];
+	}
+}
+
 export interface PetState extends PersistedPetState {
 	customPngUrl: string | null;
 	smokeBurstTick: number;
 	setEnabled: (enabled: boolean) => void;
 	setSelectionMode: (mode: PetSelectionMode, hint?: TrackHint) => void;
+	rerollAutoSpecies: (hint?: TrackHint) => void;
 	setSpecies: (species: PetSpecies, hint?: TrackHint) => void;
 	syncWithMusic: (hint?: TrackHint) => void;
 	setCustomPng: (file: File) => Promise<void>;
@@ -333,6 +477,7 @@ export const usePetStore = create<PetState>((set, get) => {
 			selectionMode: patch.selectionMode ?? st.selectionMode,
 			selectedSpecies: patch.selectedSpecies ?? st.selectedSpecies,
 			resolvedSpecies: patch.resolvedSpecies ?? st.resolvedSpecies,
+			autoLocked: patch.autoLocked ?? st.autoLocked,
 			customPngName: patch.customPngName ?? st.customPngName,
 			customPngExternalUrl: patch.customPngExternalUrl ?? st.customPngExternalUrl,
 			firstLaunchDismissed: patch.firstLaunchDismissed ?? st.firstLaunchDismissed,
@@ -359,25 +504,13 @@ export const usePetStore = create<PetState>((set, get) => {
 
 		setSelectionMode(selectionMode, hint) {
 			if (selectionMode === 'auto') {
-				const picked = pickSpeciesByMusic(hint);
+				const history = getListeningProfileHistory();
+				const picked = pickSpeciesByListeningProfile(history, hint);
 				persist({
 					selectionMode: 'auto',
 					resolvedSpecies: picked,
-					lastReply: `Подобрал под вайб: ${
-						picked === 'uni'
-							? 'Уни'
-							: picked === 'amur'
-								? 'Амурчек'
-								: picked === 'knopa'
-									? 'Кнопка'
-									: picked === 'cat'
-										? 'Котик'
-										: picked === 'bunny'
-											? 'Зайчик'
-											: picked === 'dog'
-												? 'Собачка'
-												: 'Паучок'
-					}!`,
+					autoLocked: true,
+					lastReply: `По твоему стилю музыки выбрал тебя: ${SPECIES_DISPLAY_NAMES[picked]}!`,
 				});
 				return;
 			}
@@ -385,6 +518,17 @@ export const usePetStore = create<PetState>((set, get) => {
 			persist({
 				selectionMode: 'manual',
 				resolvedSpecies: st.selectedSpecies,
+			});
+		},
+
+		rerollAutoSpecies(hint) {
+			const history = getListeningProfileHistory();
+			const picked = pickSpeciesByListeningProfile(history, hint);
+			persist({
+				selectionMode: 'auto',
+				resolvedSpecies: picked,
+				autoLocked: true,
+				lastReply: `Обновил по твоему вкусу: ${SPECIES_DISPLAY_NAMES[picked]}!`,
 			});
 		},
 
@@ -409,28 +553,16 @@ export const usePetStore = create<PetState>((set, get) => {
 		syncWithMusic(hint) {
 			const st = get();
 			if (!st.enabled || st.selectionMode !== 'auto') return;
-			if (!hint?.title && !hint?.artist) return;
-			const picked = pickSpeciesByMusic(hint);
-			if (picked !== st.resolvedSpecies) {
-				persist({
-					resolvedSpecies: picked,
-					lastReply: `Новый трек — новый настрой! (${
-						picked === 'uni'
-							? 'Уни'
-							: picked === 'amur'
-								? 'Амурчек'
-								: picked === 'knopa'
-									? 'Кнопка'
-									: picked === 'cat'
-										? 'Котик'
-										: picked === 'bunny'
-											? 'Зайчик'
-											: picked === 'dog'
-												? 'Собачка'
-												: 'Паучок'
-					})`,
-				});
-			}
+			// В авто-режиме питомец выбирается ОДИН РАЗ по общему вкусу и больше не прыгает на каждый трек
+			if (st.autoLocked) return;
+			const history = getListeningProfileHistory();
+			if (history.length === 0 && !hint?.title && !hint?.artist) return;
+			const picked = pickSpeciesByListeningProfile(history, hint);
+			persist({
+				resolvedSpecies: picked,
+				autoLocked: true,
+				lastReply: `Подобрал питомца под твой стиль: ${SPECIES_DISPLAY_NAMES[picked]}!`,
+			});
 		},
 
 		async setCustomPng(file: File) {

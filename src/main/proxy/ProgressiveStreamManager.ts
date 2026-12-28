@@ -343,6 +343,7 @@ class ProgressiveStreamManager {
 
 					if (
 						contentType.toLowerCase().includes('mpegurl') ||
+						contentType.toLowerCase().startsWith('video/') ||
 						(status === 416 && !this.sessions.has(sessionKey))
 					) {
 						res.off('close', onClose);
