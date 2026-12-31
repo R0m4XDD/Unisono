@@ -87,17 +87,25 @@ function extractDominantColor(imageData: ImageData): DominantColor {
 	return DEFAULT_COLOR;
 }
 
-async function getDominantColorFromImage(url: string): Promise<DominantColor> {
-	try {
-		const offscreenCanvas = new OffscreenCanvas(100, 100);
-		const ctx = offscreenCanvas.getContext('2d');
+let sharedOffscreenCanvas: OffscreenCanvas | null = null;
+let sharedOffscreenCtx: OffscreenCanvasRenderingContext2D | null = null;
 
+function getSharedCanvasContext(): OffscreenCanvasRenderingContext2D | null {
+	if (sharedOffscreenCtx) return sharedOffscreenCtx;
+	if (typeof OffscreenCanvas === 'undefined') return null;
+	sharedOffscreenCanvas = new OffscreenCanvas(64, 64);
+	sharedOffscreenCtx = sharedOffscreenCanvas.getContext('2d', { willReadFrequently: true });
+	return sharedOffscreenCtx;
+}
+
+async function getDominantColorFromImage(url: string): Promise<DominantColor> {
+	const img = new Image();
+	img.crossOrigin = 'Anonymous';
+	try {
+		const ctx = getSharedCanvasContext();
 		if (!ctx) {
 			return DEFAULT_COLOR;
 		}
-
-		const img = new Image();
-		img.crossOrigin = 'Anonymous';
 
 		const loadPromise = new Promise<string>((resolve, reject) => {
 			img.onload = () => resolve(url);
@@ -107,13 +115,18 @@ async function getDominantColorFromImage(url: string): Promise<DominantColor> {
 		img.src = url;
 		await loadPromise;
 
-		ctx.drawImage(img, 0, 0, 100, 100);
+		ctx.clearRect(0, 0, 64, 64);
+		ctx.drawImage(img, 0, 0, 64, 64);
 
-		const imageData = ctx.getImageData(0, 0, 100, 100);
+		const imageData = ctx.getImageData(0, 0, 64, 64);
 		return extractDominantColor(imageData);
 	} catch (e) {
 		console.warn('Failed to extract dominant color:', e);
 		return DEFAULT_COLOR;
+	} finally {
+		img.onload = null;
+		img.onerror = null;
+		img.src = '';
 	}
 }
 
@@ -143,16 +156,22 @@ export function DynamicThemeEngine() {
 			return;
 		}
 
+		let cancelled = false;
 		const extractAndSetColor = async () => {
 			try {
 				const newColor = await getDominantColorFromImage(artworkUrl);
-				setColor(newColor);
+				if (!cancelled) {
+					setColor(newColor);
+				}
 			} catch (e) {
 				console.warn('Color extraction failed:', e);
 			}
 		};
 
-		extractAndSetColor();
+		void extractAndSetColor();
+		return () => {
+			cancelled = true;
+		};
 	}, [artworkUrl]);
 
 	useEffect(() => {

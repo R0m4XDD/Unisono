@@ -1200,6 +1200,23 @@ export function LiveWallpaper() {
 		}
 	}, [mode, maxPerfEffective, hydrateCustomFile]);
 
+	const videoRef = useRef<HTMLVideoElement | null>(null);
+	const mediaSrc = mode === 'custom-file' ? customFileUrl : customUrl;
+
+	useEffect(() => {
+		const video = videoRef.current;
+		return () => {
+			if (!video) return;
+			try {
+				video.pause();
+				video.removeAttribute('src');
+				video.load();
+			} catch {
+				// Ignore teardown errors
+			}
+		};
+	}, [mode, mediaSrc, customMediaType, maxPerfEffective]);
+
 	if (mode === 'off' || maxPerfEffective) return null;
 
 	const filterStr = `${blur > 0 ? `blur(${blur}px) ` : ''}brightness(${brightness})`;
@@ -1242,13 +1259,13 @@ export function LiveWallpaper() {
 		);
 	}
 
-	const mediaSrc = mode === 'custom-file' ? customFileUrl : customUrl;
 	if (!mediaSrc) return null;
 
 	return (
 		<div className="unisono-ambient-bg unisono-live-wallpaper overflow-hidden" style={commonStyle}>
 			{customMediaType === 'video' ? (
 				<video
+					ref={videoRef}
 					key={mediaSrc}
 					src={mediaSrc}
 					autoPlay

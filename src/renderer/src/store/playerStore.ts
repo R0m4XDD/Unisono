@@ -20,7 +20,8 @@ export type { Track, RepeatMode, LyricsMode, WaveMode };
 
 const STREAM_SOURCE_PRIORITY = ['ytmusic', 'spotify', 'deezer', 'soundcloud', 'local'];
 const PLAYBACK_SESSION_KEY = 'unisono-playback-session';
-const SESSION_SAVE_INTERVAL_MS = 2000;
+const PLAYBACK_TIME_KEY = 'unisono-playback-time';
+const SESSION_TIME_SAVE_INTERVAL_MS = 10_000;
 const WAVE_BUFFER_SIZE = 3;
 
 interface PersistedPlaybackSession {
@@ -60,11 +61,11 @@ function loadPlaybackSession(): PersistedPlaybackSession | null {
 						0,
 						finalQueue.findIndex(t => t.id === currentTrack.id)
 					);
-		const duration =
+		let duration =
 			typeof parsed.duration === 'number' && Number.isFinite(parsed.duration) && parsed.duration > 0
 				? parsed.duration
 				: currentTrack.duration || 0;
-		const currentTime =
+		let currentTime =
 			typeof parsed.currentTime === 'number' &&
 			Number.isFinite(parsed.currentTime) &&
 			parsed.currentTime > 0
@@ -72,6 +73,36 @@ function loadPlaybackSession(): PersistedPlaybackSession | null {
 					? Math.min(parsed.currentTime, duration)
 					: parsed.currentTime
 				: 0;
+
+		try {
+			const rawTime = localStorage.getItem(PLAYBACK_TIME_KEY);
+			if (rawTime) {
+				const parsedTime = JSON.parse(rawTime) as {
+					id?: string;
+					currentTime?: number;
+					duration?: number;
+				};
+				if (parsedTime && parsedTime.id === currentTrack.id) {
+					if (
+						typeof parsedTime.duration === 'number' &&
+						Number.isFinite(parsedTime.duration) &&
+						parsedTime.duration > 0
+					) {
+						duration = parsedTime.duration;
+					}
+					if (
+						typeof parsedTime.currentTime === 'number' &&
+						Number.isFinite(parsedTime.currentTime) &&
+						parsedTime.currentTime >= 0
+					) {
+						currentTime =
+							duration > 0 ? Math.min(parsedTime.currentTime, duration) : parsedTime.currentTime;
+					}
+				}
+			}
+		} catch {
+			// Ignore malformed timestamp override
+		}
 
 		return {
 			currentTrack,
@@ -82,6 +113,26 @@ function loadPlaybackSession(): PersistedPlaybackSession | null {
 		};
 	} catch {
 		return null;
+	}
+}
+
+function savePlaybackPositionOnly(state: {
+	currentTrack: Track | null;
+	currentTime: number;
+	duration: number;
+}): void {
+	try {
+		if (!state.currentTrack) return;
+		const payload = {
+			id: state.currentTrack.id,
+			currentTime: Number.isFinite(state.currentTime) ? Math.floor(state.currentTime) : 0,
+			duration: Number.isFinite(state.duration)
+				? Math.floor(state.duration)
+				: Math.floor(state.currentTrack.duration || 0),
+		};
+		localStorage.setItem(PLAYBACK_TIME_KEY, JSON.stringify(payload));
+	} catch {
+		// Ignore storage errors
 	}
 }
 
@@ -102,6 +153,7 @@ function savePlaybackSession(state: {
 			duration: Number.isFinite(state.duration) ? state.duration : state.currentTrack.duration || 0,
 		};
 		localStorage.setItem(PLAYBACK_SESSION_KEY, JSON.stringify(payload));
+		savePlaybackPositionOnly(state);
 	} catch {
 		// Ignore storage errors
 	}
@@ -281,8 +333,9 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 
 	const persistThrottled = (): void => {
 		const now = Date.now();
-		if (now - lastSessionSaveAt >= SESSION_SAVE_INTERVAL_MS) {
-			persistNow();
+		if (now - lastSessionSaveAt >= SESSION_TIME_SAVE_INTERVAL_MS) {
+			lastSessionSaveAt = now;
+			savePlaybackPositionOnly(get());
 		}
 	};
 
@@ -336,6 +389,7 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 				engine.on('pause', () => {
 					set({ isPlaying: false });
 					persistNow();
+					useListeningStatsStore.getState().flushPersist();
 				});
 
 				engine.on('mediaPlay', () => {
@@ -512,10 +566,12 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 					unloadListenerAttached = true;
 					window.addEventListener('beforeunload', () => {
 						persistNow();
+						useListeningStatsStore.getState().flushPersist();
 					});
 					document.addEventListener('visibilitychange', () => {
 						if (document.visibilityState === 'hidden') {
 							persistNow();
+							useListeningStatsStore.getState().flushPersist();
 						}
 					});
 				}
@@ -1132,6 +1188,7 @@ const usePlayerStore = create<PlayerState>((set, get) => {
 			});
 			try {
 				localStorage.removeItem(PLAYBACK_SESSION_KEY);
+				localStorage.removeItem(PLAYBACK_TIME_KEY);
 			} catch {
 				// Ignore
 			}

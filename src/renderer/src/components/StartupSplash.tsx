@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useThemeStore, type StartupAnimationMode } from '../store/themeStore';
+import { usePerformanceStore } from '../store/performanceStore';
 import usePlayerStore from '../store/playerStore';
 
 export type WindowAnimDirection = 'open' | 'minimize' | 'close';
@@ -26,7 +27,9 @@ export function triggerStartupReplay(mode?: StartupAnimationMode): void {
 
 export function playWindowExitAnimation(direction: 'minimize' | 'close'): Promise<void> {
 	const mode = useThemeStore.getState().startupAnimation;
-	if (mode === 'none') return Promise.resolve();
+	if (mode === 'none' || usePerformanceStore.getState().maxPerfEffective) {
+		return Promise.resolve();
+	}
 
 	return new Promise(resolve => {
 		let settled = false;
@@ -56,6 +59,7 @@ const SONIC_RINGS = [0, 1, 2, 3];
 
 export function StartupSplash() {
 	const startupAnimation = useThemeStore(s => s.startupAnimation);
+	const maxPerfEffective = usePerformanceStore(s => s.maxPerfEffective);
 	const artwork = usePlayerStore(s => s.currentTrack?.artwork);
 
 	const [active, setActive] = useState<{
@@ -63,11 +67,14 @@ export function StartupSplash() {
 		direction: WindowAnimDirection;
 		tick: number;
 	} | null>(() =>
-		startupAnimation === 'none' ? null : { mode: startupAnimation, direction: 'open', tick: 1 }
+		startupAnimation === 'none' || usePerformanceStore.getState().maxPerfEffective
+			? null
+			: { mode: startupAnimation, direction: 'open', tick: 1 }
 	);
 
 	const timerRef = useRef<number | null>(null);
-	const wasMinimizedRef = useRef(false);
+	const clearTimerRef = useRef<number | null>(null);
+	const wasHiddenRef = useRef(false);
 
 	// Для bento-snap анимируем реальные панели приложения через data-атрибут на <html>
 	useEffect(() => {
@@ -88,29 +95,34 @@ export function StartupSplash() {
 
 	useEffect(() => {
 		if (!active) return;
-		if (timerRef.current) window.clearTimeout(timerRef.current);
-
-		if (active.direction === 'open') {
-			timerRef.current = window.setTimeout(() => {
-				setActive(null);
-			}, OPEN_DURATION_MS);
+		if (maxPerfEffective) {
+			setActive(null);
+			return;
 		}
+		if (clearTimerRef.current) window.clearTimeout(clearTimerRef.current);
+
+		const maxLifetime = active.direction === 'open' ? OPEN_DURATION_MS : EXIT_DURATION_MS + 180;
+		clearTimerRef.current = window.setTimeout(() => {
+			setActive(null);
+		}, maxLifetime);
+
 		return () => {
-			if (timerRef.current) window.clearTimeout(timerRef.current);
+			if (clearTimerRef.current) window.clearTimeout(clearTimerRef.current);
 		};
-	}, [active]);
+	}, [active, maxPerfEffective]);
 
 	useEffect(() => {
 		const onAnim = (e: Event) => {
 			const detail = (e as CustomEvent<AnimEventDetail>).detail;
-			if (!detail || detail.mode === 'none') {
+			if (!detail || detail.mode === 'none' || usePerformanceStore.getState().maxPerfEffective) {
 				detail?.onDone?.();
 				return;
 			}
 
 			if (timerRef.current) window.clearTimeout(timerRef.current);
-			if (detail.direction === 'minimize') {
-				wasMinimizedRef.current = true;
+			if (clearTimerRef.current) window.clearTimeout(clearTimerRef.current);
+			if (detail.direction === 'minimize' || detail.direction === 'close') {
+				wasHiddenRef.current = true;
 			}
 
 			setActive(prev => ({
@@ -122,33 +134,44 @@ export function StartupSplash() {
 			if (detail.direction === 'minimize' || detail.direction === 'close') {
 				timerRef.current = window.setTimeout(() => {
 					detail.onDone?.();
-					if (detail.direction === 'minimize') {
-						window.setTimeout(() => setActive(null), 120);
-					}
+					// Always clear exit overlay — with Tray-Only mode, 'close' hides instead of quitting!
+					clearTimerRef.current = window.setTimeout(() => setActive(null), 120);
 				}, EXIT_DURATION_MS);
 			}
 		};
 
 		const onVisibility = () => {
-			if (!document.hidden && wasMinimizedRef.current) {
-				wasMinimizedRef.current = false;
+			if (!document.hidden && wasHiddenRef.current) {
+				wasHiddenRef.current = false;
 				const mode = useThemeStore.getState().startupAnimation;
-				if (mode !== 'none') {
+				if (mode !== 'none' && !usePerformanceStore.getState().maxPerfEffective) {
 					triggerStartupReplay(mode);
+				} else {
+					setActive(null);
 				}
 			}
 		};
 
+		const onFocus = () => {
+			setActive(prev => (prev && prev.direction !== 'open' ? null : prev));
+		};
+
 		window.addEventListener(ANIM_EVENT, onAnim);
 		document.addEventListener('visibilitychange', onVisibility);
+		window.addEventListener('focus', onFocus);
 		return () => {
 			window.removeEventListener(ANIM_EVENT, onAnim);
 			document.removeEventListener('visibilitychange', onVisibility);
+			window.removeEventListener('focus', onFocus);
+			if (timerRef.current) window.clearTimeout(timerRef.current);
+			if (clearTimerRef.current) window.clearTimeout(clearTimerRef.current);
 		};
 	}, []);
 
 	// Для bento-snap фейковый оверлей не нужен — двигаются реальные панели
-	if (!active || active.mode === 'none' || active.mode === 'bento-snap') return null;
+	if (!active || maxPerfEffective || active.mode === 'none' || active.mode === 'bento-snap') {
+		return null;
+	}
 
 	const isExit = active.direction !== 'open';
 	const dirClass = isExit ? 'is-exit' : 'is-enter';

@@ -16,23 +16,29 @@ export function ShortcutHudWindow(): React.ReactElement | null {
 	const [payload, setPayload] = useState<ShortcutHudPayload | null>(null);
 	const [visible, setVisible] = useState(false);
 	const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
 		document.documentElement.style.background = 'transparent';
 		document.body.style.background = 'transparent';
 
 		const unsubscribe = unisono.hud.onShow(next => {
+			if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+			if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
 			setPayload(next);
 			setVisible(true);
-			if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
 			hideTimerRef.current = setTimeout(() => {
 				setVisible(false);
+				clearTimerRef.current = setTimeout(() => {
+					setPayload(null);
+				}, 260);
 			}, 1800);
 		});
 
 		return () => {
 			unsubscribe();
 			if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+			if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
 		};
 	}, []);
 

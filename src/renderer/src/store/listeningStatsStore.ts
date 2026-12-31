@@ -84,11 +84,14 @@ interface ListeningStatsState {
 	activeEventId: string | null;
 	recordPlayStart: (track: Track) => void;
 	addListenedSeconds: (trackId: string, deltaSec: number) => void;
+	flushPersist: () => void;
 	mergeRemoteEvents: (remote: PlayEventRecord[]) => number;
 	clearStats: () => void;
 }
 
+const STATS_PERSIST_INTERVAL_MS = 60_000;
 let lastPersistAt = 0;
+let hasDirtyStats = false;
 
 export const useListeningStatsStore = create<ListeningStatsState>((set, get) => ({
 	events: loadInitialEvents(),
@@ -121,6 +124,7 @@ export const useListeningStatsStore = create<ListeningStatsState>((set, get) => 
 		set({ events: next, activeEventId: record.id });
 		persistEvents(next);
 		lastPersistAt = now;
+		hasDirtyStats = false;
 	},
 
 	addListenedSeconds: (trackId: string, deltaSec: number) => {
@@ -142,12 +146,21 @@ export const useListeningStatsStore = create<ListeningStatsState>((set, get) => 
 			listenedSec: Math.min(maxCap, target.listenedSec + deltaSec),
 		};
 		set({ events: updated });
+		hasDirtyStats = true;
 
 		const now = Date.now();
-		if (now - lastPersistAt >= 5000) {
+		if (now - lastPersistAt >= STATS_PERSIST_INTERVAL_MS) {
 			persistEvents(updated);
 			lastPersistAt = now;
+			hasDirtyStats = false;
 		}
+	},
+
+	flushPersist: () => {
+		if (!hasDirtyStats) return;
+		persistEvents(get().events);
+		lastPersistAt = Date.now();
+		hasDirtyStats = false;
 	},
 
 	mergeRemoteEvents: (remote: PlayEventRecord[]) => {

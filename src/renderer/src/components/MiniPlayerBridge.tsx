@@ -64,6 +64,9 @@ export function MiniPlayerBridge(): null {
 		};
 	}, [currentTrack]);
 
+	const lastSentKeyRef = useRef('');
+	const lastSentTimeAtRef = useRef(0);
+
 	useEffect(() => {
 		const payload = {
 			title: currentTrack?.title ?? 'Unisono',
@@ -75,7 +78,13 @@ export function MiniPlayerBridge(): null {
 			isFavorite,
 		};
 		stateRef.current = payload;
-		unisono.miniPlayer.sendState(payload);
+		const metaKey = `${currentTrack?.id ?? ''}|${isPlaying ? 1 : 0}|${isFavorite ? 1 : 0}|${Math.floor(payload.duration)}`;
+		const now = Date.now();
+		if (metaKey !== lastSentKeyRef.current || now - lastSentTimeAtRef.current >= 1000) {
+			lastSentKeyRef.current = metaKey;
+			lastSentTimeAtRef.current = now;
+			unisono.miniPlayer.sendState(payload);
+		}
 	}, [currentTrack, isPlaying, currentTime, duration, isFavorite]);
 
 	useEffect(() => {

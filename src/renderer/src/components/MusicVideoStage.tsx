@@ -16,8 +16,20 @@ export interface MusicVideoStageProps {
 // Negative ("not found") entries expire after 25s so transient network/probe glitches never stick.
 const MV_POSITIVE_TTL_MS = 25 * 60 * 1000;
 const MV_NEGATIVE_TTL_MS = 25 * 1000;
+const MV_CACHE_MAX_ENTRIES = 40;
 const mvCache = new Map<string, { value: MusicVideoResult | null; expiresAt: number }>();
 const mvInFlight = new Map<string, Promise<MusicVideoResult | null>>();
+
+function setCachedMv(trackId: string, value: MusicVideoResult | null): void {
+	if (mvCache.size >= MV_CACHE_MAX_ENTRIES && !mvCache.has(trackId)) {
+		const oldestKey = mvCache.keys().next().value;
+		if (oldestKey !== undefined) mvCache.delete(oldestKey);
+	}
+	mvCache.set(trackId, {
+		value,
+		expiresAt: Date.now() + (value ? MV_POSITIVE_TTL_MS : MV_NEGATIVE_TTL_MS),
+	});
+}
 
 function getCachedMv(trackId: string): { hit: boolean; value: MusicVideoResult | null } {
 	const entry = mvCache.get(trackId);
@@ -51,10 +63,7 @@ function fetchMusicVideoCached(
 		.findMusicVideo(title, artist, forceRefresh)
 		.then(result => {
 			const value = result ?? null;
-			mvCache.set(trackId, {
-				value,
-				expiresAt: Date.now() + (value ? MV_POSITIVE_TTL_MS : MV_NEGATIVE_TTL_MS),
-			});
+			setCachedMv(trackId, value);
 			return value;
 		})
 		.catch(() => null)
@@ -201,6 +210,21 @@ export function MusicVideoStage({
 		if (!video || !mv || videoError) return;
 		syncVideoPlayback(video, currentTime, isPlaying);
 	}, [currentTime, isPlaying, mv, videoError]);
+
+	// Explicitly release decoded video frame buffers on unmount or source switch
+	useEffect(() => {
+		const video = videoRef.current;
+		return () => {
+			if (!video) return;
+			try {
+				video.pause();
+				video.removeAttribute('src');
+				video.load();
+			} catch {
+				// Ignore teardown errors
+			}
+		};
+	}, [mv?.videoId, streamVersion]);
 
 	const handleVideoMetadata = (): void => {
 		const video = videoRef.current;

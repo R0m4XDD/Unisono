@@ -7,6 +7,7 @@ export function GameOverlayWindow(): React.ReactElement | null {
 	const [visible, setVisible] = useState(false);
 	const [toastKey, setToastKey] = useState(0);
 	const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
 		document.documentElement.style.background = 'transparent';
@@ -16,14 +17,18 @@ export function GameOverlayWindow(): React.ReactElement | null {
 		if (grain) grain.style.display = 'none';
 
 		const unsubscribe = unisono.overlay.onData(next => {
+			if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+			if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
 			setPayload(next);
 			setToastKey(k => k + 1);
 			setVisible(true);
-			if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
 			const duration = Math.max(1500, Math.min(8000, next.durationMs ?? 3000));
 			hideTimerRef.current = setTimeout(
 				() => {
 					setVisible(false);
+					clearTimerRef.current = setTimeout(() => {
+						setPayload(null);
+					}, 260);
 				},
 				Math.max(800, duration - 240)
 			);
@@ -32,6 +37,7 @@ export function GameOverlayWindow(): React.ReactElement | null {
 		return () => {
 			unsubscribe();
 			if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+			if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
 		};
 	}, []);
 
@@ -92,13 +98,15 @@ export function GameOverlayWindow(): React.ReactElement | null {
 				<div className="shrink-0 flex items-center justify-center w-6 h-6">
 					{payload.isPlaying ? (
 						<div className="flex items-end gap-[2.5px] h-4">
-							<span className="w-[3px] rounded-full bg-accent animate-pulse h-2.5" />
 							<span
-								className="w-[3px] rounded-full bg-accent animate-pulse h-4"
+								className={`w-[3px] rounded-full bg-accent h-2.5 ${visible ? 'animate-pulse' : ''}`}
+							/>
+							<span
+								className={`w-[3px] rounded-full bg-accent h-4 ${visible ? 'animate-pulse' : ''}`}
 								style={{ animationDelay: '150ms' }}
 							/>
 							<span
-								className="w-[3px] rounded-full bg-accent animate-pulse h-3"
+								className={`w-[3px] rounded-full bg-accent h-3 ${visible ? 'animate-pulse' : ''}`}
 								style={{ animationDelay: '300ms' }}
 							/>
 						</div>
@@ -113,16 +121,12 @@ export function GameOverlayWindow(): React.ReactElement | null {
 						key={toastKey}
 						className="h-full bg-accent origin-left"
 						style={{
-							animation: `unisono-overlay-countdown ${durationMs}ms linear forwards`,
+							animation: visible
+								? `unisono-overlay-countdown ${durationMs}ms linear forwards`
+								: 'none',
 						}}
 					/>
 				</div>
-				<style>{`
-					@keyframes unisono-overlay-countdown {
-						from { transform: scaleX(1); }
-						to { transform: scaleX(0); }
-					}
-				`}</style>
 			</div>
 		</div>
 	);

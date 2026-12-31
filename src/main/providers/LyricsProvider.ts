@@ -1,4 +1,4 @@
-import { app, net, BrowserWindow } from 'electron';
+import { app, net, BrowserWindow, session } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { promisify } from 'util';
@@ -1151,6 +1151,87 @@ async function waitForSelector(
 	return false;
 }
 
+const LYRICS_SESSION_PARTITION = 'unisono-lyrics-ephemeral';
+let lyricsSessionConfigured = false;
+let activeLyricsWindow: BrowserWindow | null = null;
+
+function ensureSanitizedLyricsSession(): void {
+	if (lyricsSessionConfigured) return;
+	lyricsSessionConfigured = true;
+	const ses = session.fromPartition(LYRICS_SESSION_PARTITION);
+	ses.webRequest.onBeforeRequest((details, callback) => {
+		const rt = details.resourceType;
+		// Block all ad subframes, media, images, fonts, beacons to prevent Chromium from
+		// spawning dozens of site-isolated ad-iframe processes per Genius lookup.
+		if (
+			rt === 'subFrame' ||
+			rt === 'image' ||
+			rt === 'media' ||
+			rt === 'font' ||
+			rt === 'object' ||
+			rt === 'ping' ||
+			rt === 'cspReport' ||
+			rt === 'stylesheet'
+		) {
+			callback({ cancel: true });
+			return;
+		}
+		try {
+			const host = new URL(details.url).hostname.toLowerCase();
+			const allowed =
+				host === 'genius.com' ||
+				host.endsWith('.genius.com') ||
+				host.endsWith('.genius.it') ||
+				host === 'challenges.cloudflare.com' ||
+				host.endsWith('.cloudflare.com');
+			if (!allowed) {
+				callback({ cancel: true });
+				return;
+			}
+		} catch {
+			callback({ cancel: true });
+			return;
+		}
+		callback({ cancel: false });
+	});
+}
+
+function createSanitizedLyricsWindow(width: number, height: number): BrowserWindow {
+	ensureSanitizedLyricsSession();
+	// Guarantee at most 1 hidden lyrics BrowserWindow exists at any time
+	if (activeLyricsWindow && !activeLyricsWindow.isDestroyed()) {
+		try {
+			activeLyricsWindow.destroy();
+		} catch {
+			// Ignore
+		}
+	}
+	const win = new BrowserWindow({
+		show: false,
+		skipTaskbar: true,
+		width,
+		height,
+		webPreferences: {
+			sandbox: true,
+			contextIsolation: true,
+			nodeIntegration: false,
+			images: false,
+			webgl: false,
+			partition: LYRICS_SESSION_PARTITION,
+		},
+	});
+	win.webContents.setAudioMuted(true);
+	win.webContents.setUserAgent(USER_AGENT);
+	win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+	activeLyricsWindow = win;
+	win.on('closed', () => {
+		if (activeLyricsWindow === win) {
+			activeLyricsWindow = null;
+		}
+	});
+	return win;
+}
+
 async function fetchGeniusViaHiddenWindow(
 	candidatesInput: QueryCandidate | QueryCandidate[]
 ): Promise<LyricsResult | null> {
@@ -1165,20 +1246,7 @@ async function fetchGeniusViaHiddenWindow(
 	try {
 		const ddgSettled = await Promise.allSettled(candidates.map(c => findGeniusUrlViaDuckDuckGo(c)));
 
-		win = new BrowserWindow({
-			show: false,
-			skipTaskbar: true,
-			width: 1100,
-			height: 800,
-			webPreferences: {
-				sandbox: true,
-				contextIsolation: true,
-				nodeIntegration: false,
-				partition: 'persist:unisono-lyrics',
-			},
-		});
-		win.webContents.setAudioMuted(true);
-		win.webContents.setUserAgent(USER_AGENT);
+		win = createSanitizedLyricsWindow(1100, 800);
 
 		const loadWithTimeout = async (url: string, ms: number): Promise<void> => {
 			await Promise.race([
@@ -1803,20 +1871,7 @@ async function searchGeniusCandidatesViaDuckDuckGo(
 async function searchGeniusCandidatesInBrowser(query: string): Promise<ManualLyricsCandidate[]> {
 	let win: BrowserWindow | null = null;
 	try {
-		win = new BrowserWindow({
-			show: false,
-			skipTaskbar: true,
-			width: 1000,
-			height: 750,
-			webPreferences: {
-				sandbox: true,
-				contextIsolation: true,
-				nodeIntegration: false,
-				partition: 'persist:unisono-lyrics',
-			},
-		});
-		win.webContents.setAudioMuted(true);
-		win.webContents.setUserAgent(USER_AGENT);
+		win = createSanitizedLyricsWindow(1000, 750);
 
 		await Promise.race([
 			win
@@ -2030,20 +2085,7 @@ async function fetchGeniusUrlNoStrictCheck(url: string): Promise<LyricsResult | 
 
 	let win: BrowserWindow | null = null;
 	try {
-		win = new BrowserWindow({
-			show: false,
-			skipTaskbar: true,
-			width: 1100,
-			height: 800,
-			webPreferences: {
-				sandbox: true,
-				contextIsolation: true,
-				nodeIntegration: false,
-				partition: 'persist:unisono-lyrics',
-			},
-		});
-		win.webContents.setAudioMuted(true);
-		win.webContents.setUserAgent(USER_AGENT);
+		win = createSanitizedLyricsWindow(1100, 800);
 		await Promise.race([
 			win.loadURL(url).catch(() => undefined),
 			new Promise<void>(resolve => setTimeout(resolve, 6500)),

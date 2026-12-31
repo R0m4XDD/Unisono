@@ -3014,6 +3014,16 @@ html.unisono-max-perf *::after {
 }
 html.unisono-max-perf .unisono-live-wallpaper,
 html.unisono-max-perf .unisono-ambient-bg,
+html.unisono-max-perf .unisono-splash,
 html.unisono-max-perf canvas {
 	display: none !important;
+}
+
+@keyframes unisono-overlay-countdown {
+	from {
+		transform: scaleX(1);
+	}
+	to {
+		transform: scaleX(0);
+	}
 }

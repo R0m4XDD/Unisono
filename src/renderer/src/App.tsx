@@ -14,11 +14,8 @@ import { UnisonoConnectBridge } from './components/UnisonoConnectBridge';
 import { MediaSessionBridge } from './components/MediaSessionBridge';
 import { UpdateBanner } from './components/UpdateBanner';
 import { PetCursorBridge } from './components/PetCursorBridge';
-import { MiniPlayerWindow } from './components/MiniPlayerWindow';
 import { MiniPlayerBridge } from './components/MiniPlayerBridge';
-import { ShortcutHudWindow } from './components/ShortcutHudWindow';
 import { GlobalShortcutsBridge } from './components/GlobalShortcutsBridge';
-import { GameOverlayWindow } from './components/GameOverlayWindow';
 import { GameOverlayBridge } from './components/GameOverlayBridge';
 import { ClipboardLinkBridge } from './components/ClipboardLinkBridge';
 import { RemoteControlBridge } from './components/RemoteControlBridge';
@@ -33,14 +30,6 @@ import { ProfileSwitcherButton } from './components/ProfileSwitcherButton';
 import { StartupSplash, playWindowExitAnimation } from './components/StartupSplash';
 
 export default function App() {
-	const isMiniMode =
-		typeof window !== 'undefined' &&
-		new URLSearchParams(window.location.search).get('mini') === '1';
-	const isHudMode =
-		typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud') === '1';
-	const isOverlayMode =
-		typeof window !== 'undefined' &&
-		new URLSearchParams(window.location.search).get('overlay') === '1';
 	const [isMaximized, setIsMaximized] = useState(false);
 	const [showPalette, setShowPalette] = useState(false);
 	const [winAnimState, setWinAnimState] = useState<'entering' | 'idle' | 'minimizing' | 'closing'>(
@@ -215,6 +204,11 @@ export default function App() {
 		void playWindowExitAnimation('close').then(() => {
 			void unisono.close();
 		});
+		window.setTimeout(() => {
+			if (!document.hidden) {
+				setWinAnimState(prev => (prev === 'closing' ? 'idle' : prev));
+			}
+		}, 900);
 	};
 
 	const handleSearchSubmit = (query: string) => {
@@ -223,30 +217,6 @@ export default function App() {
 			window.location.hash = '#/search';
 		}
 	};
-
-	if (isOverlayMode) {
-		return (
-			<ThemeProvider>
-				<GameOverlayWindow />
-			</ThemeProvider>
-		);
-	}
-
-	if (isHudMode) {
-		return (
-			<ThemeProvider>
-				<ShortcutHudWindow />
-			</ThemeProvider>
-		);
-	}
-
-	if (isMiniMode) {
-		return (
-			<ThemeProvider>
-				<MiniPlayerWindow />
-			</ThemeProvider>
-		);
-	}
 
 	return (
 		<ThemeProvider>

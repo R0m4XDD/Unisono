@@ -83,7 +83,18 @@ let hudWindow: BrowserWindow | null = null;
 let gameOverlayWindow: BrowserWindow | null = null;
 let gameOverlayReady = false;
 let overlayHideTimer: NodeJS.Timeout | null = null;
+let overlayDestroyTimer: NodeJS.Timeout | null = null;
+let hudDestroyTimer: NodeJS.Timeout | null = null;
+let pendingHudPayload: ShortcutHudPayload | null = null;
+let hudLoadListenerAttached = false;
 let lastThumbarKey: string | null = null;
+
+// Ephemeral in-memory session partition for HUD / Game Overlay / Mini-Player.
+// Isolates auxiliary renderers from mainWindow's DOMStorage so localStorage writes
+// never broadcast Mojo StorageAreaObserver payloads into background windows.
+const AUX_WINDOW_PARTITION = 'unisono-aux-ephemeral';
+const HUD_IDLE_DESTROY_MS = 25_000;
+const OVERLAY_IDLE_DESTROY_MS = 45_000;
 
 interface TaskbarIcons {
 	prev: Electron.NativeImage;
@@ -308,6 +319,9 @@ function ensureHudWindow(): BrowserWindow | null {
 			preload: path.join(__dirname, '../preload/index.cjs'),
 			contextIsolation: true,
 			nodeIntegration: false,
+			sandbox: true,
+			backgroundThrottling: true,
+			partition: AUX_WINDOW_PARTITION,
 		},
 	});
 
@@ -316,16 +330,31 @@ function ensureHudWindow(): BrowserWindow | null {
 
 	const rawUrl = mainWindow.webContents.getURL();
 	const baseUrl = rawUrl.split('#')[0].split('?')[0];
+	hudLoadListenerAttached = false;
 	void hudWindow.loadURL(`${baseUrl}?hud=1`);
 
 	hudWindow.on('closed', () => {
 		hudWindow = null;
+		pendingHudPayload = null;
+		hudLoadListenerAttached = false;
+		if (hudHideTimer) {
+			clearTimeout(hudHideTimer);
+			hudHideTimer = null;
+		}
+		if (hudDestroyTimer) {
+			clearTimeout(hudDestroyTimer);
+			hudDestroyTimer = null;
+		}
 	});
 
 	return hudWindow;
 }
 
 function showShortcutHud(payload: ShortcutHudPayload): void {
+	if (hudDestroyTimer) {
+		clearTimeout(hudDestroyTimer);
+		hudDestroyTimer = null;
+	}
 	const win = ensureHudWindow();
 	if (!win || win.isDestroyed()) return;
 
@@ -333,24 +362,46 @@ function showShortcutHud(payload: ShortcutHudPayload): void {
 	const width = 340;
 	win.setPosition(Math.round(wa.x + (wa.width - width) / 2), wa.y + 22);
 
-	const dispatch = (): void => {
+	const dispatch = (nextPayload: ShortcutHudPayload): void => {
 		if (win.isDestroyed()) return;
+		if (hudDestroyTimer) {
+			clearTimeout(hudDestroyTimer);
+			hudDestroyTimer = null;
+		}
 		if (!win.isVisible()) {
 			win.showInactive();
 		}
-		win.webContents.send('unisono:hud:show', payload);
+		win.webContents.send('unisono:hud:show', nextPayload);
 		if (hudHideTimer) clearTimeout(hudHideTimer);
 		hudHideTimer = setTimeout(() => {
 			if (hudWindow && !hudWindow.isDestroyed()) {
 				hudWindow.hide();
 			}
+			if (hudDestroyTimer) clearTimeout(hudDestroyTimer);
+			hudDestroyTimer = setTimeout(() => {
+				hudDestroyTimer = null;
+				if (hudWindow && !hudWindow.isDestroyed() && !hudWindow.isVisible()) {
+					hudWindow.destroy();
+					hudWindow = null;
+				}
+			}, HUD_IDLE_DESTROY_MS);
 		}, 2150);
 	};
 
 	if (win.webContents.isLoadingMainFrame()) {
-		win.webContents.once('did-finish-load', dispatch);
+		pendingHudPayload = payload;
+		if (!hudLoadListenerAttached) {
+			hudLoadListenerAttached = true;
+			win.webContents.once('did-finish-load', () => {
+				hudLoadListenerAttached = false;
+				const latest = pendingHudPayload;
+				pendingHudPayload = null;
+				if (latest) dispatch(latest);
+			});
+		}
 	} else {
-		dispatch();
+		pendingHudPayload = null;
+		dispatch(payload);
 	}
 }
 
@@ -407,6 +458,9 @@ function ensureGameOverlayWindow(position: OverlayCorner = 'top-right'): Browser
 			preload: path.join(__dirname, '../preload/index.cjs'),
 			contextIsolation: true,
 			nodeIntegration: false,
+			sandbox: true,
+			backgroundThrottling: true,
+			partition: AUX_WINDOW_PARTITION,
 		},
 	});
 
@@ -424,12 +478,24 @@ function ensureGameOverlayWindow(position: OverlayCorner = 'top-right'): Browser
 	gameOverlayWindow.on('closed', () => {
 		gameOverlayWindow = null;
 		gameOverlayReady = false;
+		if (overlayHideTimer) {
+			clearTimeout(overlayHideTimer);
+			overlayHideTimer = null;
+		}
+		if (overlayDestroyTimer) {
+			clearTimeout(overlayDestroyTimer);
+			overlayDestroyTimer = null;
+		}
 	});
 
 	return gameOverlayWindow;
 }
 
 async function showGameOverlayToast(payload: GameOverlayToastPayload): Promise<boolean> {
+	if (overlayDestroyTimer) {
+		clearTimeout(overlayDestroyTimer);
+		overlayDestroyTimer = null;
+	}
 	const win = ensureGameOverlayWindow(payload.position ?? 'top-right');
 	if (!win || win.isDestroyed()) return false;
 
@@ -451,6 +517,10 @@ async function showGameOverlayToast(payload: GameOverlayToastPayload): Promise<b
 
 	if (win.isDestroyed()) return false;
 
+	if (overlayDestroyTimer) {
+		clearTimeout(overlayDestroyTimer);
+		overlayDestroyTimer = null;
+	}
 	const { x, y } = getGameOverlayCoords(payload.position ?? 'top-right');
 	win.setPosition(x, y);
 	win.webContents.send('unisono:overlay:data', payload);
@@ -462,6 +532,15 @@ async function showGameOverlayToast(payload: GameOverlayToastPayload): Promise<b
 		if (gameOverlayWindow && !gameOverlayWindow.isDestroyed()) {
 			gameOverlayWindow.hide();
 		}
+		if (overlayDestroyTimer) clearTimeout(overlayDestroyTimer);
+		overlayDestroyTimer = setTimeout(() => {
+			overlayDestroyTimer = null;
+			if (gameOverlayWindow && !gameOverlayWindow.isDestroyed() && !gameOverlayWindow.isVisible()) {
+				gameOverlayWindow.destroy();
+				gameOverlayWindow = null;
+				gameOverlayReady = false;
+			}
+		}, OVERLAY_IDLE_DESTROY_MS);
 	}, hideAfterMs);
 
 	return true;
@@ -469,7 +548,14 @@ async function showGameOverlayToast(payload: GameOverlayToastPayload): Promise<b
 
 app.on('before-quit', () => {
 	markAppQuitting();
-	if (hudHideTimer) clearTimeout(hudHideTimer);
+	if (hudHideTimer) {
+		clearTimeout(hudHideTimer);
+		hudHideTimer = null;
+	}
+	if (hudDestroyTimer) {
+		clearTimeout(hudDestroyTimer);
+		hudDestroyTimer = null;
+	}
 	if (hudWindow && !hudWindow.isDestroyed()) {
 		hudWindow.destroy();
 		hudWindow = null;
@@ -477,6 +563,10 @@ app.on('before-quit', () => {
 	if (overlayHideTimer) {
 		clearTimeout(overlayHideTimer);
 		overlayHideTimer = null;
+	}
+	if (overlayDestroyTimer) {
+		clearTimeout(overlayDestroyTimer);
+		overlayDestroyTimer = null;
 	}
 	if (gameOverlayWindow && !gameOverlayWindow.isDestroyed()) {
 		gameOverlayWindow.destroy();
@@ -517,6 +607,9 @@ function toggleMiniPlayer(): { open: boolean } {
 			preload: path.join(__dirname, '../preload/index.cjs'),
 			contextIsolation: true,
 			nodeIntegration: false,
+			sandbox: true,
+			backgroundThrottling: true,
+			partition: AUX_WINDOW_PARTITION,
 		},
 	});
 
@@ -797,9 +890,17 @@ function cleanupAuxiliaryAndServices(): void {
 		clearTimeout(hudHideTimer);
 		hudHideTimer = null;
 	}
+	if (hudDestroyTimer) {
+		clearTimeout(hudDestroyTimer);
+		hudDestroyTimer = null;
+	}
 	if (overlayHideTimer) {
 		clearTimeout(overlayHideTimer);
 		overlayHideTimer = null;
+	}
+	if (overlayDestroyTimer) {
+		clearTimeout(overlayDestroyTimer);
+		overlayDestroyTimer = null;
 	}
 	if (miniWindow && !miniWindow.isDestroyed()) {
 		miniWindow.destroy();
